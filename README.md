@@ -2,12 +2,21 @@
 
 Україномовний маркетплейс незалежних магазинів. У стартовому каталозі **140 товарів, 9 вітрин і 32 категорії**. Картки містять опис, фото, ціни, залишки та характеристики. Покупці можуть шукати й порівнювати товари, а після реєстрації — спілкуватися з продавцями й оформлювати замовлення. Платежі та виплати демонстраційні.
 
-## Як запустити
+## Оберіть версію
+
+| Версія | Під час першого запуску | Завантаження |
+| --- | --- | --- |
+| [З товарами та фото](https://github.com/VitoKornelius/kram-marketplace/tree/main) | 140 товарів, 9 магазинів, 32 категорії | [ZIP із каталогом](https://github.com/VitoKornelius/kram-marketplace/archive/refs/heads/main.zip) |
+| [Чиста](https://github.com/VitoKornelius/kram-marketplace/tree/clean) | Порожня база зі схемою для власного магазину | [ZIP без товарів і фото](https://github.com/VitoKornelius/kram-marketplace/archive/refs/heads/clean.zip) |
+
+Для одночасного запуску розпакуйте архіви в різні папки. Кожна версія створює власний файл `.env` і використовує окремі томи Docker. Не копіюйте `.env` з однієї папки в іншу.
+
+## Як запустити версію з товарами
 
 Встановіть Docker з Compose v2 та запустіть Docker Desktop. Завантажте репозиторій через **Code → Download ZIP** і розпакуйте його або виконайте
 
 ```sh
-git clone https://github.com/VitoKornelius/kram-marketplace.git
+git clone --branch main --single-branch https://github.com/VitoKornelius/kram-marketplace.git
 cd kram-marketplace
 ```
 
