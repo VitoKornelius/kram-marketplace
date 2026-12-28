@@ -1,0 +1,36 @@
+import { ProductBulk } from "./bulk";
+import { Fragment, useCallback, useEffect, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
+import { errorMessage, useAuth } from "../auth";
+import { Field, Notice } from "../components";
+import { getProduct, getProductOperation } from "./client";
+import { ProductInventory } from "./inventory";
+import { formatMoney, moneyInput, parseMoney } from "./money";
+import { OperationNotice, PrivateImage, ProductResourceState, ProductStatusBadge, useProductAction, useProductResource, type ProductAction } from "./shared";
+import { VariantRange } from "./variant-selection";
+import type { ProductDetail, ProductList } from "./types";
+
+function Prices({ detail, action, disabled }: { detail: ProductDetail; action: ProductAction; disabled: boolean }) {
+  const [price, setPrice] = useState(moneyInput(detail.product.priceMinor)); const [sale, setSale] = useState(detail.product.salePriceMinor === null ? "" : moneyInput(detail.product.salePriceMinor)); const [error, setError] = useState("");
+  const submit = (event: FormEvent) => { event.preventDefault(); if (disabled) return; setError(""); try {
+    const priceMinor = parseMoney(price); const salePriceMinor = sale.trim() ? parseMoney(sale) : null;
+    if (BigInt(priceMinor) <= 0n || salePriceMinor !== null && (BigInt(salePriceMinor) <= 0n || BigInt(salePriceMinor) >= BigInt(priceMinor))) throw new Error("Ціна має бути більшою за нуль, а акційна — меншою за звичайну.");
+    action.run({ path: `/seller/products/${detail.product.id}`, method: "PATCH", body: { expectedVersion: detail.product.version, priceMinor, salePriceMinor }, label: "Збереження ціни" });
+  } catch (failure) { setError(failure instanceof Error ? failure.message : errorMessage(failure)); } };
+  return <form onSubmit={submit}><fieldset className="product-fieldset" disabled={disabled}><div className="product-form-grid"><Field id="quick-price" label="Ціна, грн" inputMode="decimal" value={price} onChange={event => setPrice(event.target.value)} required /><Field id="quick-sale" label="Акційна ціна, грн" inputMode="decimal" value={sale} onChange={event => setSale(event.target.value)} hint="Залиште порожнім, щоб прибрати знижку." /></div>{error && <Notice kind="error">{error}</Notice>}<button className="button button-primary">Зберегти ціну</button></fieldset></form>;
+}
+function QuickEditor({ id, mode, onSaved }: { id: string; mode: "price" | "stock"; onSaved: () => Promise<unknown> }) {
+  const { user } = useAuth(); const action = useProductAction(`${user!.id}:${id}`);
+  const loader = useCallback(() => getProduct(id), [id]); const resource = useProductResource(loader); const [saved, setSaved] = useState(false);
+  const reload = useCallback(async () => { await resource.reload(); await onSaved(); action.operation.reconcile(); }, [resource.reload, onSaved, action.operation]);
+  useEffect(() => { if (action.state.phase === "confirmed") { void reload().then(() => setSaved(true)).catch(() => undefined); } }, [action.state, reload]);
+  const detail = resource.data; const writable = user?.status === "ACTIVE" && detail?.store.status === "ACTIVE" && detail.store.ownerStatus === "ACTIVE";
+  const disabled = !writable || action.locked || resource.pending || !!resource.error;
+  return <section className="seller-quick-editor" aria-label="Швидке редагування"><h3>{mode === "price" ? "Змінити ціну" : "Скоригувати залишок"}</h3><OperationNotice action={action} reload={() => void reload().catch(() => undefined)} /><ProductResourceState pending={resource.pending} error={resource.error} reload={() => void reload().catch(() => undefined)} />{saved && action.state.phase === "idle" && <p role="status">Зміни збережено.</p>}{detail && (mode === "price" ? detail.product.hasVariants ? <Link to={`/seller/products/${id}`}>Редагувати ціни варіантів у товарі →</Link> : <Prices key={detail.product.version} detail={detail} action={action} disabled={disabled} /> : <ProductInventory key={detail.product.version} detail={detail} action={action} writable={!disabled} />)}</section>;
+}
+export function SellerProductTable({ items, writable, pending, reload }: { items: ProductList["items"]; writable: boolean; pending: boolean; reload: () => Promise<unknown> }) {
+  const { user } = useAuth();
+  const [selected, setSelected] = useState<string[]>([]);
+  const [editing, setEditing] = useState<{ id: string; mode: "price" | "stock" } | null>(null);
+  return <><ProductBulk items={items.filter(p => selected.includes(p.id))} disabled={!writable || pending} reload={reload} clear={() => setSelected([])} /><div className="seller-table-scroll" role="region" aria-label="Товари магазину" tabIndex={0}><table className="seller-product-table"><caption className="sr-only">Товари, ціни, залишки й швидкі дії</caption><thead><tr><th><label><input type="checkbox" aria-label="Обрати всі товари на сторінці" disabled={!writable || pending} checked={items.length > 0 && items.every(p => selected.includes(p.id))} onChange={e => setSelected(e.target.checked ? items.map(p => p.id) : [])} /> Товар / підкатегорія</label></th><th>Ціна</th><th>Залишок</th><th>Публікація</th><th>Дії</th></tr></thead><tbody>{items.map(product => <Fragment key={product.id}><tr><td><input type="checkbox" aria-label={`Обрати ${product.name}`} disabled={!writable || pending} checked={selected.includes(product.id)} onChange={e => setSelected(current => e.target.checked ? [...current, product.id] : current.filter(id => id !== product.id))} /><Link className="seller-table-product" to={`/seller/products/${product.id}`}>{product.primaryImage ? <PrivateImage path={product.primaryImage.previewPath} alt={product.name} /> : <span className="seller-no-photo">Без фото</span>}<span><strong>{product.name}</strong><small>{product.categoryName}</small><small>{product.sku || "Варіанти товару"}</small></span></Link></td><td>{product.hasVariants ? <VariantRange summary={product.variantSummary} /> : <><strong>{formatMoney(product.effectivePriceMinor)}</strong>{product.salePriceMinor && <del>{formatMoney(product.priceMinor)}</del>}</>}</td><td>{product.hasVariants ? `${product.variantSummary.inStockVariantCount} варіантів у наявності` : <strong className={product.stockQuantity === 0 ? "seller-stock-empty" : ""}>{product.stockQuantity} шт.</strong>}</td><td><ProductStatusBadge status={product.publicationStatus} /><small>{product.publiclyVisible ? "Видимий покупцям" : "Прихований"}</small></td><td><div className="seller-row-actions"><button disabled={!writable || pending} onClick={() => setEditing({ id: product.id, mode: "price" })}>Ціна</button><button disabled={!writable || pending} onClick={() => setEditing({ id: product.id, mode: "stock" })}>Залишок</button><Link to={`/seller/products/${product.id}`}>Деталі ↗</Link><Link to={`/seller/products/new?copy=${product.id}`} onClick={() => { const op = getProductOperation(`${user!.id}:create`); if (op.snapshot().phase === "confirmed") op.reconcile(); }}>Створити копію</Link></div></td></tr>{editing?.id === product.id && <tr><td colSpan={5}><button className="seller-editor-close" onClick={() => setEditing(null)}>Закрити редагування ×</button><QuickEditor key={`${product.id}:${editing.mode}`} id={product.id} mode={editing.mode} onSaved={reload} /></td></tr>}</Fragment>)}</tbody></table></div></>;
+}

@@ -1,0 +1,682 @@
+// Identity, catalog, and storefront. Source: master-context §§447–479, 575–586.
+// SQL CHECKs, partial indexes, and cross-row guards are managed migrations.
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  BLOCKED
+}
+
+enum AuthTokenType {
+  PASSWORD_RESET
+  EMAIL_VERIFICATION
+}
+
+enum StoreStatus {
+  DRAFT
+  PENDING_REVIEW
+  ACTIVE
+  REJECTED
+  BLOCKED
+}
+
+enum StoreHistoryActorType {
+  OWNER
+  ADMIN
+}
+
+enum CategoryStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum AttributeType {
+  TEXT
+  NUMBER
+  BOOLEAN
+  SELECT
+  MULTISELECT
+}
+
+enum AttributeStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum ProductPublicationStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+  BLOCKED
+}
+
+enum ProductHistoryActorType {
+  OWNER
+  ADMIN
+}
+
+enum CollectionStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum CollectionType {
+  MANUAL
+  AUTOMATIC
+}
+
+enum StoreDesignStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum StoreTemplate {
+  CLASSIC
+  MODERN
+}
+
+enum StoreSectionType {
+  HERO
+  COLLECTION_LIST
+  FEATURED_PRODUCTS
+  NEW_PRODUCTS
+  PROMO_BANNER
+  IMAGE_WITH_TEXT
+  STORE_REVIEWS
+  TEXT_BLOCK
+}
+
+model User {
+  id               String     @id @default(uuid()) @db.Uuid
+  email            String     @unique @db.Citext
+  passwordHash     String
+  firstName        String
+  lastName         String
+  displayName      String?
+  phone            String?
+  role             UserRole   @default(USER)
+  status           UserStatus @default(ACTIVE)
+  moderationVersion Int       @default(0)
+  emailVerifiedAt  DateTime?  @db.Timestamptz(3)
+  blockedAt        DateTime?  @db.Timestamptz(3)
+  blockedReason    String?
+  blockedByAdminId String?    @db.Uuid
+  createdAt        DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime   @updatedAt @db.Timestamptz(3)
+
+  blockedByAdmin          User?                            @relation("UserBlockedByAdmin", fields: [blockedByAdminId], references: [id], onDelete: Restrict)
+  blockedUsers            User[]                           @relation("UserBlockedByAdmin")
+  authSessions            AuthSession[]
+  authTokens              AuthToken[]
+  ownedStore              Store?                           @relation("StoreOwner")
+  reviewedStores          Store[]                          @relation("StoreReviewer")
+  storeStatusChanges      StoreStatusHistory[]             @relation("StoreStatusActor")
+  productStatusHistory    ProductStatusHistory[]           @relation("ProductStatusActor")
+  uploadedFiles           UploadedFile[]
+  storefrontMedia         StorefrontMedia[]
+  createdDesigns          StoreDesignVersion[]             @relation("DesignCreator")
+  cart                    Cart?                            @relation("UserCart")
+  checkoutQuotes          CheckoutQuote[]                  @relation("CheckoutQuoteBuyer")
+  checkouts               CheckoutOrder[]                  @relation("CheckoutBuyer")
+  storeOrders             StoreOrder[]                     @relation("StoreOrderBuyer")
+  allocationHistory       PaymentAllocationStatusHistory[] @relation("AllocationHistoryActor")
+  cancellations           OrderCancellation[]              @relation("CancellationActor")
+  returns                 ReturnRequest[]                  @relation("ReturnBuyer")
+  approvedReturns         ReturnRequest[]                  @relation("ReturnApprover")
+  returnEvents            ReturnRequestEvent[]             @relation("ReturnEventActor")
+  disputes                Dispute[]                        @relation("DisputeBuyer")
+  openedDisputes          Dispute[]                        @relation("DisputeOpener")
+  assignedDisputes        Dispute[]                        @relation("DisputeAdmin")
+  disputeEvidence         DisputeEvidence[]                @relation("DisputeEvidenceUploader")
+  orderHistory            OrderStatusHistory[]             @relation("OrderHistoryActor")
+  inventoryMovements      InventoryMovement[]              @relation("InventoryMovementActor")
+  idempotencyRecords      IdempotencyRecord[]              @relation("IdempotencyActor")
+  productReviews          ProductReview[]                  @relation("ProductReviewAuthor")
+  moderatedProductReviews ProductReview[]                  @relation("ProductReviewModerator")
+  storeReviews            StoreReview[]                    @relation("StoreReviewAuthor")
+  moderatedStoreReviews   StoreReview[]                    @relation("StoreReviewModerator")
+  reviewReplies           ReviewReply[]                    @relation("ReviewReplyAuthor")
+  moderatedReviewReplies  ReviewReply[]                    @relation("ReviewReplyModerator")
+  moderationReports       ModerationReport[]               @relation("ReportReporter")
+  assignedReports         ModerationReport[]               @relation("ReportAssignee")
+  buyerConversations      Conversation[]                   @relation("ConversationBuyer")
+  chatUploads             ChatUpload[]
+  sentMessages            Message[]                        @relation("MessageSender")
+  notifications           Notification[]                   @relation("NotificationRecipient")
+  notificationPreference  NotificationPreference?          @relation("UserNotificationPreference")
+  favorites               Favorite[]                       @relation("FavoriteUser")
+  comparisonLists         ComparisonList[]                 @relation("ComparisonOwner")
+  analyticsEvents         AnalyticsEvent[]                 @relation("AnalyticsUser")
+  adminAuditLogs          AdminAuditLog[]                  @relation("AuditAdmin")
+  updatedPlatformSettings PlatformSetting[]                @relation("PlatformSettingAdmin")
+
+  @@index([blockedByAdminId])
+  @@index([status, createdAt])
+  @@index([createdAt, id])
+  @@index([status, createdAt, id])
+}
+
+model AuthSession {
+  id               String    @id @default(uuid()) @db.Uuid
+  userId           String    @db.Uuid
+  refreshTokenHash String    @unique
+  expiresAt        DateTime  @db.Timestamptz(3)
+  revokedAt        DateTime? @db.Timestamptz(3)
+  userAgent        String?
+  createdAt        DateTime  @default(now()) @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
+model AuthToken {
+  id        String        @id @default(uuid()) @db.Uuid
+  userId    String        @db.Uuid
+  type      AuthTokenType
+  tokenHash String        @unique
+  expiresAt DateTime      @db.Timestamptz(3)
+  usedAt    DateTime?     @db.Timestamptz(3)
+  createdAt DateTime      @default(now()) @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type, usedAt])
+  @@index([expiresAt])
+}
+
+model Store {
+  id                      String      @id @default(uuid()) @db.Uuid
+  ownerId                 String      @unique @db.Uuid
+  name                    String
+  slug                    String      @unique
+  shortDescription        String
+  description             String?
+  logoUrl                 String?
+  primaryCategoryId       String?     @db.Uuid
+  status                  StoreStatus @default(DRAFT)
+  version                 Int         @default(1)
+  lowStockThreshold       Int         @default(5)
+  submittedAt             DateTime?   @db.Timestamptz(3)
+  reviewedAt              DateTime?   @db.Timestamptz(3)
+  reviewedByAdminId       String?     @db.Uuid
+  moderationReason        String?
+  blockedAt               DateTime?   @db.Timestamptz(3)
+  activePublishedDesignId String?     @unique @db.Uuid
+  createdAt               DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt               DateTime    @updatedAt @db.Timestamptz(3)
+
+  owner                 User                 @relation("StoreOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  reviewedByAdmin       User?                @relation("StoreReviewer", fields: [reviewedByAdminId], references: [id], onDelete: Restrict)
+  primaryCategory       Category?            @relation("StorePrimaryCategory", fields: [primaryCategoryId], references: [id], onDelete: Restrict)
+  products              Product[]
+  variants              ProductVariant[]
+  skuRegistrations      SkuRegistry[]
+  collections           Collection[]
+  storefrontMedia       StorefrontMedia[]
+  designVersions        StoreDesignVersion[] @relation("StoreDesignVersions")
+  activePublishedDesign StoreDesignVersion?  @relation("ActivePublishedDesign", fields: [activePublishedDesignId], references: [id], onDelete: Restrict)
+  orders                StoreOrder[]         @relation("StoreOrders")
+  paymentAllocations    PaymentAllocation[]  @relation("StorePaymentAllocations")
+  returns               ReturnRequest[]      @relation("StoreReturns")
+  disputes              Dispute[]            @relation("StoreDisputes")
+  inventoryMovements    InventoryMovement[]  @relation("StoreInventoryMovements")
+  reviews               StoreReview[]        @relation("StoreReviewStore")
+  reviewReplies         ReviewReply[]        @relation("ReviewReplyStore")
+  moderationReports     ModerationReport[]   @relation("ReportedStore")
+  conversations         Conversation[]       @relation("ConversationStore")
+  analyticsEvents       AnalyticsEvent[]     @relation("AnalyticsStore")
+  statusHistory         StoreStatusHistory[]
+
+  @@index([primaryCategoryId])
+  @@index([reviewedByAdminId])
+  @@index([status, submittedAt])
+}
+
+model StoreStatusHistory {
+  id          String                @id @default(uuid()) @db.Uuid
+  storeId     String                @db.Uuid
+  fromStatus  StoreStatus?
+  toStatus    StoreStatus
+  actorUserId String                @db.Uuid
+  actorType   StoreHistoryActorType
+  reason      String?
+  requestId   String                @db.Uuid
+  createdAt   DateTime              @default(now()) @db.Timestamptz(3)
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  actor User  @relation("StoreStatusActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([storeId, createdAt])
+  @@index([actorUserId, createdAt])
+}
+
+model Category {
+  id        String         @id @default(uuid()) @db.Uuid
+  parentId  String?        @db.Uuid
+  name      String
+  slug      String
+  path      String         @unique
+  status    CategoryStatus @default(ACTIVE)
+  version   Int            @default(1)
+  sortOrder Int            @default(0)
+  createdAt DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime       @updatedAt @db.Timestamptz(3)
+
+  parent          Category?           @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children        Category[]          @relation("CategoryTree")
+  attributes      CategoryAttribute[]
+  products        Product[]
+  stores          Store[]             @relation("StorePrimaryCategory")
+  comparisonLists ComparisonList[]    @relation("ComparisonCategory")
+
+  // The migration uses NULLS NOT DISTINCT so root slugs share one namespace.
+  @@unique([parentId, slug])
+  @@index([parentId, status, sortOrder])
+}
+
+model CategoryAttribute {
+  id           String          @id @default(uuid()) @db.Uuid
+  categoryId   String          @db.Uuid
+  name         String
+  slug         String
+  type         AttributeType
+  required     Boolean         @default(false)
+  filterable   Boolean         @default(false)
+  comparable   Boolean         @default(false)
+  variantable  Boolean         @default(false)
+  unit         String?
+  displayOrder Int             @default(0)
+  status       AttributeStatus @default(ACTIVE)
+  // Written once by SQL on first Product use; never cleared when references disappear.
+  firstUsedAt  DateTime?       @db.Timestamptz(3)
+  createdAt    DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime        @updatedAt @db.Timestamptz(3)
+
+  category       Category                  @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  options        CategoryAttributeOption[]
+  productValues  ProductAttributeValue[]
+  productOptions ProductOption[]
+
+  @@unique([categoryId, slug])
+  @@index([categoryId, status, displayOrder])
+}
+
+model CategoryAttributeOption {
+  id          String   @id @default(uuid()) @db.Uuid
+  attributeId String   @db.Uuid
+  label       String
+  value       String
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  attribute           CategoryAttribute                 @relation(fields: [attributeId], references: [id], onDelete: Restrict)
+  productSelections   ProductAttributeOptionSelection[]
+  productOptionValues ProductOptionValue[]
+
+  @@unique([attributeId, value])
+  @@unique([id, attributeId])
+  @@index([attributeId, isActive, sortOrder])
+}
+
+model Product {
+  id                String                   @id @default(uuid()) @db.Uuid
+  storeId           String                   @db.Uuid
+  categoryId        String                   @db.Uuid
+  name              String
+  slug              String
+  description       String
+  publicationStatus ProductPublicationStatus @default(DRAFT)
+  version           Int                      @default(1)
+  hasVariants       Boolean                  @default(false)
+  priceMinor        BigInt
+  salePriceMinor    BigInt?
+  currency          String                   @default("UAH") @db.Char(3)
+  stockQuantity     Int?
+  publishedAt       DateTime?                @db.Timestamptz(3)
+  blockedAt         DateTime?                @db.Timestamptz(3)
+  blockedReason     String?
+  createdAt         DateTime                 @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime                 @updatedAt @db.Timestamptz(3)
+
+  store              Store                   @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  category           Category                @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  images             ProductImage[]
+  statusHistory      ProductStatusHistory[]
+  uploadedFiles      UploadedFile[]
+  attributeValues    ProductAttributeValue[]
+  options            ProductOption[]
+  variants           ProductVariant[]
+  skuRegistration    SkuRegistry?            @relation("ProductSku")
+  collectionItems    CollectionProduct[]
+  cartItems          CartItem[]              @relation("CartItemProduct")
+  orderItems         OrderItem[]             @relation("OrderItemProduct")
+  inventoryMovements InventoryMovement[]     @relation("InventoryMovementProduct")
+  reviews            ProductReview[]         @relation("ProductReviewProduct")
+  moderationReports  ModerationReport[]      @relation("ReportedProduct")
+  messages           Message[]               @relation("MessageProduct")
+  favorites          Favorite[]              @relation("FavoriteProduct")
+  comparisonItems    ComparisonItem[]        @relation("ComparisonProduct")
+  analyticsEvents    AnalyticsEvent[]        @relation("AnalyticsProduct")
+
+  @@unique([storeId, slug])
+  @@unique([id, storeId])
+  @@index([categoryId, publicationStatus, createdAt])
+  @@index([storeId, publicationStatus, createdAt])
+}
+
+model ProductImage {
+  id             String   @id @default(uuid()) @db.Uuid
+  productId      String   @db.Uuid
+  // Null is retained only for pre-upload-module legacy rows, never new inserts.
+  uploadedFileId String?  @db.Uuid
+  url            String
+  storageKey     String
+  altText        String?
+  position       Int
+  isPrimary      Boolean  @default(false)
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  product      Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  uploadedFile UploadedFile? @relation(fields: [uploadedFileId], references: [id], onDelete: Restrict)
+
+  @@unique([productId, position])
+  @@unique([productId, uploadedFileId])
+  @@index([uploadedFileId])
+}
+
+model ProductStatusHistory {
+  id          String                    @id @default(uuid()) @db.Uuid
+  productId   String                    @db.Uuid
+  fromStatus  ProductPublicationStatus?
+  toStatus    ProductPublicationStatus
+  actorUserId String                    @db.Uuid
+  actorType   ProductHistoryActorType
+  reason      String?
+  requestId   String                    @db.Uuid
+  createdAt   DateTime                  @default(now()) @db.Timestamptz(3)
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+  actor   User    @relation("ProductStatusActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([productId, createdAt, id])
+  @@index([actorUserId, createdAt])
+}
+
+// Only successfully verified and stored normalized blobs get a registry record.
+// Delivery is authorized through the current Product or private Dispute scope.
+// SQL enforces exactly one scope; storageKey is never a DTO.
+model UploadedFile {
+  id          String    @id @default(uuid()) @db.Uuid
+  ownerUserId String    @db.Uuid
+  productId   String?   @db.Uuid
+  disputeId   String?   @db.Uuid
+  purpose     String    @default("PRODUCT")
+  storageKey  String    @unique
+  mimeType    String
+  sizeBytes   Int
+  width       Int
+  height      Int
+  sha256      String    @db.Char(64)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  deletedAt   DateTime? @db.Timestamptz(3)
+
+  ownerUser       User             @relation(fields: [ownerUserId], references: [id], onDelete: Restrict)
+  product         Product?         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  dispute         Dispute?         @relation(fields: [disputeId], references: [id], onDelete: Restrict)
+  productImages   ProductImage[]
+  disputeEvidence DisputeEvidence?
+
+  @@index([ownerUserId, createdAt])
+  @@index([productId, createdAt])
+  @@index([disputeId, createdAt])
+}
+
+model ProductAttributeValue {
+  id           String   @id @default(uuid()) @db.Uuid
+  productId    String   @db.Uuid
+  attributeId  String   @db.Uuid
+  textValue    String?
+  numberValue  Decimal? @db.Decimal(30, 10)
+  booleanValue Boolean?
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  product    Product                           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  attribute  CategoryAttribute                 @relation(fields: [attributeId], references: [id], onDelete: Restrict)
+  selections ProductAttributeOptionSelection[]
+
+  @@unique([productId, attributeId])
+  @@index([attributeId, numberValue])
+  @@index([attributeId, booleanValue])
+}
+
+model ProductAttributeOptionSelection {
+  productAttributeValueId String @db.Uuid
+  optionId                String @db.Uuid
+
+  productAttributeValue ProductAttributeValue   @relation(fields: [productAttributeValueId], references: [id], onDelete: Cascade)
+  option                CategoryAttributeOption @relation(fields: [optionId], references: [id], onDelete: Restrict)
+
+  @@id([productAttributeValueId, optionId])
+  @@index([optionId])
+}
+
+model ProductOption {
+  id                  String   @id @default(uuid()) @db.Uuid
+  productId           String   @db.Uuid
+  name                String
+  position            Int
+  // Canonical attribute link makes variant filters independent of seller labels.
+  categoryAttributeId String?  @db.Uuid
+  createdAt           DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime @updatedAt @db.Timestamptz(3)
+
+  product           Product                     @relation(fields: [productId], references: [id], onDelete: Cascade)
+  categoryAttribute CategoryAttribute?          @relation(fields: [categoryAttributeId], references: [id], onDelete: Restrict)
+  values            ProductOptionValue[]
+  variantSelections ProductVariantOptionValue[]
+
+  @@unique([productId, name])
+  @@unique([productId, categoryAttributeId])
+  @@unique([id, productId])
+  @@index([categoryAttributeId])
+}
+
+model ProductOptionValue {
+  id                        String   @id @default(uuid()) @db.Uuid
+  productOptionId           String   @db.Uuid
+  label                     String
+  value                     String
+  position                  Int
+  categoryAttributeOptionId String?  @db.Uuid
+  createdAt                 DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt                 DateTime @updatedAt @db.Timestamptz(3)
+
+  productOption           ProductOption               @relation(fields: [productOptionId], references: [id], onDelete: Cascade)
+  categoryAttributeOption CategoryAttributeOption?    @relation(fields: [categoryAttributeOptionId], references: [id], onDelete: Restrict)
+  variantSelections       ProductVariantOptionValue[]
+
+  @@unique([productOptionId, value])
+  @@unique([productOptionId, categoryAttributeOptionId])
+  @@unique([id, productOptionId])
+  @@index([categoryAttributeOptionId])
+}
+
+model ProductVariant {
+  id                     String   @id @default(uuid()) @db.Uuid
+  productId              String   @db.Uuid
+  storeId                String   @db.Uuid
+  combinationKey         String
+  priceOverrideMinor     BigInt?
+  salePriceOverrideMinor BigInt?
+  stockQuantity          Int      @default(0)
+  isActive               Boolean  @default(true)
+  createdAt              DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime @updatedAt @db.Timestamptz(3)
+
+  product            Product                     @relation(fields: [productId, storeId], references: [id, storeId], onDelete: Restrict)
+  store              Store                       @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  optionValues       ProductVariantOptionValue[]
+  skuRegistration    SkuRegistry?                @relation("VariantSku")
+  cartItems          CartItem[]                  @relation("CartItemVariant")
+  orderItems         OrderItem[]                 @relation("OrderItemVariant")
+  inventoryMovements InventoryMovement[]         @relation("InventoryMovementVariant")
+  comparisonItems    ComparisonItem[]            @relation("ComparisonVariant")
+  analyticsEvents    AnalyticsEvent[]            @relation("AnalyticsVariant")
+
+  @@unique([productId, combinationKey])
+  @@unique([id, storeId])
+  @@unique([id, productId])
+  @@index([storeId])
+  @@index([productId, isActive, stockQuantity])
+}
+
+model ProductVariantOptionValue {
+  variantId       String @db.Uuid
+  productOptionId String @db.Uuid
+  optionValueId   String @db.Uuid
+
+  variant       ProductVariant     @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  productOption ProductOption      @relation(fields: [productOptionId], references: [id], onDelete: Restrict)
+  optionValue   ProductOptionValue @relation(fields: [optionValueId, productOptionId], references: [id, productOptionId], onDelete: Restrict)
+
+  @@id([variantId, productOptionId])
+  @@index([optionValueId, productOptionId])
+  @@index([productOptionId])
+}
+
+model SkuRegistry {
+  id        String   @id @default(uuid()) @db.Uuid
+  storeId   String   @db.Uuid
+  sku       String
+  productId String?  @unique @db.Uuid
+  variantId String?  @unique @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  store   Store           @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  product Product?        @relation("ProductSku", fields: [productId], references: [id], onDelete: Restrict)
+  variant ProductVariant? @relation("VariantSku", fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@unique([storeId, sku])
+}
+
+model Collection {
+  id           String           @id @default(uuid()) @db.Uuid
+  storeId      String           @db.Uuid
+  name         String
+  slug         String
+  description  String?
+  imageUrl     String?
+  imageMediaId String?          @db.Uuid
+  version      Int              @default(1)
+  status       CollectionStatus @default(ACTIVE)
+  type         CollectionType   @default(MANUAL)
+  createdAt    DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime         @updatedAt @db.Timestamptz(3)
+
+  store      Store               @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  products   CollectionProduct[]
+  imageMedia StorefrontMedia?    @relation(fields: [imageMediaId], references: [id], onDelete: Restrict)
+
+  @@unique([storeId, slug])
+  @@unique([id, storeId])
+  @@index([storeId, status])
+  @@index([imageMediaId])
+}
+
+model CollectionProduct {
+  collectionId String   @db.Uuid
+  productId    String   @db.Uuid
+  position     Int
+  addedAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  collection Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  product    Product    @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@id([collectionId, productId])
+  @@index([collectionId, position])
+  @@index([productId])
+}
+
+model StoreDesignVersion {
+  id              String            @id @default(uuid()) @db.Uuid
+  storeId         String            @db.Uuid
+  versionNumber   Int
+  revision        Int               @default(1)
+  configVersion   Int               @default(1)
+  status          StoreDesignStatus @default(DRAFT)
+  template        StoreTemplate     @default(CLASSIC)
+  globalConfig    Json              @default("{}") @db.JsonB
+  createdByUserId String            @db.Uuid
+  createdAt       DateTime          @default(now()) @db.Timestamptz(3)
+  publishedAt     DateTime?         @db.Timestamptz(3)
+
+  store          Store              @relation("StoreDesignVersions", fields: [storeId], references: [id], onDelete: Restrict)
+  activeForStore Store?             @relation("ActivePublishedDesign")
+  createdByUser  User               @relation("DesignCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  sections       StoreSection[]
+  media          StoreDesignMedia[]
+
+  @@unique([storeId, versionNumber])
+  @@unique([id, storeId])
+  @@index([createdByUserId])
+}
+
+model StoreSection {
+  id              String           @id @default(uuid()) @db.Uuid
+  designVersionId String           @db.Uuid
+  type            StoreSectionType
+  position        Int
+  isVisible       Boolean          @default(true)
+  config          Json             @db.JsonB
+  createdAt       DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @db.Timestamptz(3)
+
+  designVersion StoreDesignVersion @relation(fields: [designVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([designVersionId, position])
+}
+
+// Store-owned, verified media uses its own authorization policy; PRODUCT uploads remain unchanged.
+model StorefrontMedia {
+  id          String    @id @default(uuid()) @db.Uuid
+  storeId     String    @db.Uuid
+  ownerUserId String    @db.Uuid
+  storageKey  String    @unique
+  mimeType    String
+  sizeBytes   Int
+  width       Int
+  height      Int
+  sha256      String    @db.Char(64)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+  deletedAt   DateTime? @db.Timestamptz(3)
+
+  store            Store              @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  ownerUser        User               @relation(fields: [ownerUserId], references: [id], onDelete: Restrict)
+  collections      Collection[]
+  designReferences StoreDesignMedia[]
+
+  @@index([storeId, createdAt])
+  @@index([ownerUserId, createdAt])
+}
+
+model StoreDesignMedia {
+  designVersionId String  @db.Uuid
+  mediaId         String  @db.Uuid
+  isPublic        Boolean @default(false)
+
+  designVersion StoreDesignVersion @relation(fields: [designVersionId], references: [id], onDelete: Cascade)
+  media         StorefrontMedia    @relation(fields: [mediaId], references: [id], onDelete: Restrict)
+
+  @@id([designVersionId, mediaId])
+  @@index([mediaId])
+}

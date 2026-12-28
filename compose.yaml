@@ -1,0 +1,102 @@
+name: marketplace-v1
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: marketplace
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/start.ps1}
+      POSTGRES_DB: marketplace
+    ports:
+      - "127.0.0.1:${DB_PORT:-5548}:5432"
+    volumes:
+      - marketplace-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U marketplace -d marketplace"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  migrate:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    environment:
+      DATABASE_URL: postgresql://marketplace:${POSTGRES_PASSWORD}@db:5432/marketplace
+      APP_DATABASE_PASSWORD: ${APP_DATABASE_PASSWORD:?Run scripts/start.ps1 to generate the runtime database secret}
+    command: ["sh", "-c", "npx prisma migrate deploy && node scripts/provision-runtime-role.mjs"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+  api:
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      DATABASE_URL: postgresql://marketplace_runtime:${APP_DATABASE_PASSWORD}@db:5432/marketplace
+      APP_ORIGIN: http://localhost:${WEB_PORT:-8088}
+      JWT_SECRET: ${JWT_SECRET:?Run scripts/start.ps1 to generate JWT_SECRET}
+      COOKIE_SECURE: "false"
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      LOG_LEVEL: info
+      UPLOAD_DIR: /app/data/uploads
+    ports:
+      - "127.0.0.1:${API_PORT:-4008}:4000"
+    volumes:
+      - marketplace-uploads:/app/data/uploads
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      mailpit:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4000/api/v1/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+  web:
+    build:
+      context: .
+      dockerfile: docker/web.Dockerfile
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8088}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+  mailpit:
+    image: axllent/mailpit:v1.30.1
+    ports:
+      - "127.0.0.1:${MAILPIT_PORT:-8028}:8025"
+    restart: unless-stopped
+  verify:
+    profiles: ["checks"]
+    build:
+      context: .
+      dockerfile: docker/api.Dockerfile
+    environment:
+      DATABASE_URL: postgresql://marketplace:${POSTGRES_PASSWORD}@db:5432/marketplace_test
+      DATABASE_TEST_URL: postgresql://marketplace:${POSTGRES_PASSWORD}@db:5432/marketplace_test
+      NODE_ENV: test
+      JWT_SECRET: test-only-isolated-database-synthetic-value-000000000000000000000000
+      APP_ORIGIN: http://localhost:8088
+      COOKIE_SECURE: "false"
+      LOG_LEVEL: silent
+      UPLOAD_DIR: /tmp/marketplace-test-uploads
+    command: ["sh", "-c", "npx prisma validate && npx prisma migrate deploy && npm test"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+volumes:
+  marketplace-db:
+  marketplace-uploads:

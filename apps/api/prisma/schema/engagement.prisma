@@ -1,0 +1,524 @@
+// Reviews, moderation, chat, notifications, comparison and operational records.
+// See docs/schema-engagement-notes.md for SQL constraints and domain checks.
+
+enum ReviewStatus {
+  PUBLISHED
+  HIDDEN
+  USER_DELETED
+}
+
+enum ReviewReplyStatus {
+  PUBLISHED
+  HIDDEN
+}
+
+enum ReportTargetType {
+  PRODUCT
+  STORE
+  PRODUCT_REVIEW
+  STORE_REVIEW
+  REVIEW_REPLY
+  MESSAGE
+}
+
+enum ReportReason {
+  FRAUD
+  PROHIBITED_ITEM
+  WRONG_CATEGORY
+  MISLEADING_DESCRIPTION
+  ABUSIVE_CONTENT
+  SPAM
+  PERSONAL_DATA
+  IRRELEVANT_CONTENT
+  POLICY_VIOLATION
+  OTHER
+}
+
+enum ReportStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+  REJECTED
+}
+
+enum ReportResolutionAction {
+  NO_ACTION
+  PRODUCT_BLOCKED
+  STORE_BLOCKED
+  USER_BLOCKED
+  REVIEW_HIDDEN
+  REVIEW_REPLY_HIDDEN
+  MESSAGE_VIOLATION_RECORDED
+  OTHER
+}
+
+enum ConversationReaderType {
+  BUYER
+  STORE
+}
+
+enum MessageSenderType {
+  BUYER
+  STORE
+  SYSTEM
+}
+
+enum MessageType {
+  USER_CONTENT
+  SYSTEM_EVENT
+}
+
+enum MessageSystemEventType {
+  ORDER_CREATED
+  ORDER_CONFIRMED
+  ORDER_SHIPPED
+  DISPUTE_OPENED
+  DISPUTE_RESOLVED
+  RETURN_APPROVED
+  RETURN_SHIPPED
+  RETURN_RECEIVED
+}
+
+enum MessageAttachmentType {
+  IMAGE
+}
+
+enum NotificationContext {
+  BUYER
+  SELLER
+  ADMIN
+  SYSTEM
+}
+
+enum NotificationEntityType {
+  STORE
+  PRODUCT
+  CHECKOUT_ORDER
+  STORE_ORDER
+  PAYMENT
+  DISPUTE
+  RETURN_REQUEST
+  PRODUCT_REVIEW
+  STORE_REVIEW
+  MESSAGE
+  MODERATION_REPORT
+  USER
+}
+
+enum AnalyticsEventType {
+  STORE_VIEW
+  PRODUCT_VIEW
+  ADD_TO_CART
+  CHECKOUT_STARTED
+}
+
+// Technical provenance; only the corresponding backend ingestion service sets it.
+enum AnalyticsEventSource {
+  PUBLIC_VIEW
+  BACKEND_CART
+  BACKEND_CHECKOUT
+}
+
+enum OutboxStatus {
+  PENDING
+  PROCESSING
+  DELIVERED
+  FAILED
+}
+
+model ProductReview {
+  id                  String             @id @default(uuid()) @db.Uuid
+  userId              String             @db.Uuid
+  productId           String             @db.Uuid
+  verifiedOrderItemId String             @unique @db.Uuid
+  rating              Int
+  comment             String             @db.Text
+  status              ReviewStatus       @default(PUBLISHED)
+  version             Int                @default(0)
+  editedAt            DateTime?          @db.Timestamptz(3)
+  moderatedAt         DateTime?          @db.Timestamptz(3)
+  moderatedByAdminId  String?            @db.Uuid
+  moderationReason    String?            @db.Text
+  createdAt           DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime           @updatedAt @db.Timestamptz(3)
+  user                User               @relation("ProductReviewAuthor", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  product             Product            @relation("ProductReviewProduct", fields: [productId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  verifiedOrderItem   OrderItem          @relation("ProductReviewVerifiedItem", fields: [verifiedOrderItemId, productId], references: [id, productId], onDelete: Restrict, onUpdate: Restrict)
+  moderatedByAdmin    User?              @relation("ProductReviewModerator", fields: [moderatedByAdminId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  reply               ReviewReply?       @relation("ProductReviewReply")
+  reports             ModerationReport[] @relation("ReportedProductReview")
+
+  // This is intentionally unconditional: USER_DELETED still occupies the slot.
+  @@unique([userId, productId])
+  @@unique([verifiedOrderItemId, productId])
+  @@index([productId, status, createdAt])
+  @@index([userId, createdAt])
+  @@index([moderatedByAdminId])
+}
+
+model StoreReview {
+  id                    String             @id @default(uuid()) @db.Uuid
+  userId                String             @db.Uuid
+  storeId               String             @db.Uuid
+  storeOrderId          String             @unique @db.Uuid
+  overallRating         Int
+  communicationRating   Int
+  processingSpeedRating Int
+  serviceRating         Int
+  comment               String             @db.Text
+  status                ReviewStatus       @default(PUBLISHED)
+  version               Int                @default(0)
+  editedAt              DateTime?          @db.Timestamptz(3)
+  moderatedAt           DateTime?          @db.Timestamptz(3)
+  moderatedByAdminId    String?            @db.Uuid
+  moderationReason      String?            @db.Text
+  createdAt             DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime           @updatedAt @db.Timestamptz(3)
+  user                  User               @relation("StoreReviewAuthor", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  store                 Store              @relation("StoreReviewStore", fields: [storeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  storeOrder            StoreOrder         @relation("StoreReviewVerifiedOrder", fields: [storeOrderId, storeId, userId], references: [id, storeId, buyerId], onDelete: Restrict, onUpdate: Restrict)
+  moderatedByAdmin      User?              @relation("StoreReviewModerator", fields: [moderatedByAdminId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  reply                 ReviewReply?       @relation("StoreReviewReply")
+  reports               ModerationReport[] @relation("ReportedStoreReview")
+
+  @@unique([storeOrderId, storeId, userId])
+  @@index([storeId, status, createdAt])
+  @@index([userId, createdAt])
+  @@index([moderatedByAdminId])
+}
+
+model ReviewReply {
+  id                 String             @id @default(uuid()) @db.Uuid
+  storeId            String             @db.Uuid
+  repliedByUserId    String             @db.Uuid
+  productReviewId    String?            @unique @db.Uuid
+  storeReviewId      String?            @unique @db.Uuid
+  content            String             @db.Text
+  status             ReviewReplyStatus  @default(PUBLISHED)
+  version            Int                @default(0)
+  editedAt           DateTime?          @db.Timestamptz(3)
+  moderatedAt        DateTime?          @db.Timestamptz(3)
+  moderatedByAdminId String?            @db.Uuid
+  moderationReason   String?            @db.Text
+  createdAt          DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
+  store              Store              @relation("ReviewReplyStore", fields: [storeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  repliedByUser      User               @relation("ReviewReplyAuthor", fields: [repliedByUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  productReview      ProductReview?     @relation("ProductReviewReply", fields: [productReviewId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  storeReview        StoreReview?       @relation("StoreReviewReply", fields: [storeReviewId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  moderatedByAdmin   User?              @relation("ReviewReplyModerator", fields: [moderatedByAdminId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  reports            ModerationReport[] @relation("ReportedReviewReply")
+
+  @@index([storeId, createdAt])
+  @@index([repliedByUserId])
+  @@index([moderatedByAdminId])
+}
+
+model ModerationReport {
+  id               String                  @id @default(uuid()) @db.Uuid
+  publicNumber     String                  @unique
+  reporterUserId   String                  @db.Uuid
+  targetType       ReportTargetType
+  productId        String?                 @db.Uuid
+  storeId          String?                 @db.Uuid
+  productReviewId  String?                 @db.Uuid
+  storeReviewId    String?                 @db.Uuid
+  reviewReplyId    String?                 @db.Uuid
+  messageId        String?                 @db.Uuid
+  reason           ReportReason
+  description      String                  @db.Text
+  status           ReportStatus            @default(OPEN)
+  version          Int                     @default(0)
+  assignedAdminId  String?                 @db.Uuid
+  resolutionAction ReportResolutionAction?
+  resolutionReason String?                 @db.Text
+  resolvedAt       DateTime?               @db.Timestamptz(3)
+  createdAt        DateTime                @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime                @updatedAt @db.Timestamptz(3)
+  reporter         User                    @relation("ReportReporter", fields: [reporterUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  assignedAdmin    User?                   @relation("ReportAssignee", fields: [assignedAdminId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  product          Product?                @relation("ReportedProduct", fields: [productId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  store            Store?                  @relation("ReportedStore", fields: [storeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  productReview    ProductReview?          @relation("ReportedProductReview", fields: [productReviewId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  storeReview      StoreReview?            @relation("ReportedStoreReview", fields: [storeReviewId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  reviewReply      ReviewReply?            @relation("ReportedReviewReply", fields: [reviewReplyId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  message          Message?                @relation("ReportedMessage", fields: [messageId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([status, createdAt])
+  @@index([createdAt, id])
+  @@index([status, createdAt, id])
+  @@index([assignedAdminId, status])
+  @@index([reporterUserId, createdAt])
+  @@index([productId])
+  @@index([storeId])
+  @@index([productReviewId])
+  @@index([storeReviewId])
+  @@index([reviewReplyId])
+  @@index([messageId])
+}
+
+model Conversation {
+  id            String                  @id @default(uuid()) @db.Uuid
+  buyerId       String                  @db.Uuid
+  storeId       String                  @db.Uuid
+  lastMessageAt DateTime?               @db.Timestamptz(3)
+  createdAt     DateTime                @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime                @updatedAt @db.Timestamptz(3)
+  buyer         User                    @relation("ConversationBuyer", fields: [buyerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  store         Store                   @relation("ConversationStore", fields: [storeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  messages      Message[]
+  readStates    ConversationReadState[]
+  uploads       ChatUpload[]
+
+  @@unique([buyerId, storeId])
+  @@index([buyerId, lastMessageAt])
+  @@index([storeId, lastMessageAt])
+}
+
+model ConversationReadState {
+  id                String                 @id @default(uuid()) @db.Uuid
+  conversationId    String                 @db.Uuid
+  readerType        ConversationReaderType
+  lastReadMessageId String?                @db.Uuid
+  lastReadAt        DateTime?              @db.Timestamptz(3)
+  createdAt         DateTime               @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime               @updatedAt @db.Timestamptz(3)
+  conversation      Conversation           @relation(fields: [conversationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  lastReadMessage   Message?               @relation("ConversationReadCursor", fields: [lastReadMessageId, conversationId], references: [id, conversationId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([conversationId, readerType])
+  @@index([lastReadMessageId, conversationId])
+}
+
+model Message {
+  id               String                  @id @default(uuid()) @db.Uuid
+  conversationId   String                  @db.Uuid
+  senderType       MessageSenderType
+  senderUserId     String?                 @db.Uuid
+  type             MessageType
+  text             String?                 @db.Text
+  productId        String?                 @db.Uuid
+  storeOrderId     String?                 @db.Uuid
+  systemEventType  MessageSystemEventType?
+  metadata         Json?                   @db.JsonB
+  deduplicationKey String?                 @unique
+  createdAt        DateTime                @default(now()) @db.Timestamptz(3)
+  conversation     Conversation            @relation(fields: [conversationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  senderUser       User?                   @relation("MessageSender", fields: [senderUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  product          Product?                @relation("MessageProduct", fields: [productId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  storeOrder       StoreOrder?             @relation("MessageStoreOrder", fields: [storeOrderId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  attachments      MessageAttachment[]
+  readCursors      ConversationReadState[] @relation("ConversationReadCursor")
+  reports          ModerationReport[]      @relation("ReportedMessage")
+  disputeEvidence  DisputeEvidence[]       @relation("DisputeEvidenceMessage")
+
+  @@unique([id, conversationId])
+  @@index([conversationId, createdAt, id])
+  @@index([senderUserId])
+  @@index([productId])
+  @@index([storeOrderId])
+}
+
+model MessageAttachment {
+  id         String                @id @default(uuid()) @db.Uuid
+  messageId  String                @db.Uuid
+  uploadId   String?               @unique @db.Uuid
+  type       MessageAttachmentType @default(IMAGE)
+  url        String
+  storageKey String
+  mimeType   String
+  sizeBytes  Int
+  position   Int
+  createdAt  DateTime              @default(now()) @db.Timestamptz(3)
+  message    Message               @relation(fields: [messageId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  upload     ChatUpload?           @relation(fields: [uploadId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([messageId, position])
+}
+
+model ChatUpload {
+  id             String    @id @default(uuid()) @db.Uuid
+  conversationId String    @db.Uuid
+  ownerUserId    String    @db.Uuid
+  storageKey     String    @unique
+  mimeType       String
+  sizeBytes      Int
+  width          Int
+  height         Int
+  sha256         String    @db.Char(64)
+  originalSha256 String    @db.Char(64)
+  originalMime   String
+  deduplicationKey String  @unique
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  deletedAt      DateTime? @db.Timestamptz(3)
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  ownerUser      User @relation(fields: [ownerUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  attachment     MessageAttachment?
+
+  @@index([conversationId, ownerUserId, createdAt])
+}
+
+// Every row is an IN_APP notification; it cannot be disabled via preferences.
+model Notification {
+  id               String                  @id @default(uuid()) @db.Uuid
+  recipientUserId  String                  @db.Uuid
+  type             String
+  context          NotificationContext
+  title            String
+  body             String                  @db.Text
+  entityType       NotificationEntityType?
+  entityId         String?                 @db.Uuid
+  actionUrl        String
+  metadata         Json                    @default("{}") @db.JsonB
+  deduplicationKey String                  @unique
+  readAt           DateTime?               @db.Timestamptz(3)
+  createdAt        DateTime                @default(now()) @db.Timestamptz(3)
+  recipient        User                    @relation("NotificationRecipient", fields: [recipientUserId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([recipientUserId, readAt, createdAt])
+  @@index([recipientUserId, context, createdAt])
+}
+
+model NotificationPreference {
+  id                        String   @id @default(uuid()) @db.Uuid
+  userId                    String   @unique @db.Uuid
+  version                   Int      @default(0)
+  emailOrderUpdates         Boolean  @default(true)
+  emailDisputeReturnUpdates Boolean  @default(true)
+  emailStoreModeration      Boolean  @default(true)
+  emailReviewUpdates        Boolean  @default(true)
+  emailLowStock             Boolean  @default(true)
+  marketingEmail            Boolean  @default(false)
+  createdAt                 DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt                 DateTime @updatedAt @db.Timestamptz(3)
+  user                      User     @relation("UserNotificationPreference", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+}
+
+model Favorite {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  productId String   @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  user      User     @relation("FavoriteUser", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  product   Product  @relation("FavoriteProduct", fields: [productId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([userId, productId])
+  @@index([userId, createdAt])
+  @@index([productId])
+}
+
+model ComparisonList {
+  id         String           @id @default(uuid()) @db.Uuid
+  userId     String           @db.Uuid
+  categoryId String           @db.Uuid
+  createdAt  DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime         @updatedAt @db.Timestamptz(3)
+  user       User             @relation("ComparisonOwner", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  category   Category         @relation("ComparisonCategory", fields: [categoryId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  items      ComparisonItem[]
+
+  @@unique([userId, categoryId])
+  @@index([categoryId])
+}
+
+model ComparisonItem {
+  id                String          @id @default(uuid()) @db.Uuid
+  comparisonListId  String          @db.Uuid
+  productId         String          @db.Uuid
+  selectedVariantId String?         @db.Uuid
+  position          Int
+  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime        @updatedAt @db.Timestamptz(3)
+  comparisonList    ComparisonList  @relation(fields: [comparisonListId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  product           Product         @relation("ComparisonProduct", fields: [productId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  selectedVariant   ProductVariant? @relation("ComparisonVariant", fields: [selectedVariantId, productId], references: [id, productId], onDelete: Restrict, onUpdate: Restrict)
+
+  // Together with SQL position BETWEEN 0 AND 3, this enforces at most four rows.
+  @@unique([comparisonListId, productId])
+  @@unique([comparisonListId, position])
+  @@index([productId])
+  @@index([selectedVariantId, productId])
+}
+
+// Installation coverage, never inferred from the first event. SQL fixes id to 1 and forbids mutation.
+model AnalyticsCollectionState {
+  id        Int      @id @default(1)
+  startedAt DateTime @default(now()) @db.Timestamptz(3)
+}
+
+model AnalyticsEvent {
+  id               String               @id @default(uuid()) @db.Uuid
+  storeId          String               @db.Uuid
+  productId        String?              @db.Uuid
+  variantId        String?              @db.Uuid
+  userId           String?              @db.Uuid
+  sessionId        String               @db.Uuid
+  eventType        AnalyticsEventType
+  source           AnalyticsEventSource
+  deduplicationKey String?              @unique
+  metadata         Json                 @default("{}") @db.JsonB
+  occurredAt       DateTime             @default(now()) @db.Timestamptz(3)
+  receivedAt       DateTime             @default(now()) @db.Timestamptz(3)
+  store            Store                @relation("AnalyticsStore", fields: [storeId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  product          Product?             @relation("AnalyticsProduct", fields: [productId, storeId], references: [id, storeId], onDelete: Restrict, onUpdate: Restrict)
+  variant          ProductVariant?      @relation("AnalyticsVariant", fields: [variantId, productId], references: [id, productId], onDelete: Restrict, onUpdate: Restrict)
+  user             User?                @relation("AnalyticsUser", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([storeId, eventType, occurredAt])
+  @@index([productId, eventType, occurredAt])
+  @@index([sessionId, occurredAt])
+  @@index([variantId, productId])
+  @@index([userId])
+}
+
+model AdminAuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  adminId    String   @db.Uuid
+  action     String
+  entityType String
+  entityId   String   @db.Uuid
+  reason     String   @db.Text
+  metadata   Json     @default("{}") @db.JsonB
+  requestId  String   @db.Uuid
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  admin      User     @relation("AuditAdmin", fields: [adminId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([adminId, createdAt])
+  @@index([entityType, entityId, createdAt])
+  @@index([requestId])
+  @@index([createdAt, id])
+}
+
+model PlatformSetting {
+  id               String   @id @default(uuid()) @db.Uuid
+  key              String   @unique
+  value            Json     @db.JsonB
+  version          Int      @default(1)
+  updatedByAdminId String   @db.Uuid
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime @updatedAt @db.Timestamptz(3)
+  updatedByAdmin   User     @relation("PlatformSettingAdmin", fields: [updatedByAdminId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+}
+
+// Durable after-commit work. This never replaces the transactional Notification.
+model OutboxEvent {
+  id             String       @id @default(uuid()) @db.Uuid
+  topic          String
+  aggregateType  String
+  aggregateId    String       @db.Uuid
+  payload        Json         @db.JsonB
+  idempotencyKey String       @unique
+  status         OutboxStatus @default(PENDING)
+  attemptCount   Int          @default(0)
+  availableAt    DateTime     @default(now()) @db.Timestamptz(3)
+  lockedAt       DateTime?    @db.Timestamptz(3)
+  lockToken      String?      @db.Uuid
+  deliveredAt    DateTime?    @db.Timestamptz(3)
+  lastError      String?      @db.Text
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
+
+  @@index([status, availableAt, createdAt])
+  @@index([status, lockedAt])
+  @@index([aggregateType, aggregateId, createdAt])
+}

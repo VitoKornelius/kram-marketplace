@@ -1,0 +1,54 @@
+import { useStatusPageQuery } from "../status-page-query";
+import { useState, type ReactNode } from "react";
+import { Link, useParams } from "react-router-dom";
+import type { ResolutionContext, ReturnDetailDTO, ReturnListDTO } from "@marketplace/shared";
+import { useAuth } from "../auth";
+import { Loading, Notice } from "../components";
+import { usePrivateRead } from "../checkout/hooks";
+import { FulfillmentNotice } from "../fulfillment";
+import { useFulfillment } from "../fulfillment/hooks";
+import { formatMoney } from "../products/money";
+import { date, ResolutionFailure, ResolutionPage, returnReasons } from "../resolution/common";
+import { useResolution, useResolutionReconcile } from "../resolution/hooks";
+import { contextPrefix } from "../resolution/state";
+import { ReturnActions } from "./panels";
+import { orderedReturnEvents, receiptFindings, restockNames, returnActionNames, returnOutcomeText, returnStatuses } from "./state";
+
+function ReturnPage({ context, title, children }: { context: ResolutionContext; title: string; children: ReactNode }) {
+  const fulfillment = useFulfillment();
+  return <ResolutionPage context={context} title={title}><FulfillmentNotice state={fulfillment} />{children}</ResolutionPage>;
+}
+function Denied({ context }: { context: ResolutionContext }) {
+  return <ReturnPage title="Перевірте доступ до повернень" context={context}><Notice kind="warning">Особисті дані приховано. <Link className="text-link" to="/profile">Перевірте профіль або увійдіть знову</Link>. Початкову непідтверджену дію можна уточнити після відновлення того самого облікового запису.</Notice></ReturnPage>;
+}
+export function ReturnListPage({ context = "BUYER" }: { context?: ResolutionContext }) {
+  const auth = useAuth(); const state = useResolution();
+  return state.denied ? <Denied context={context} /> : <ReturnList key={`${context}:${auth.user?.id}:${auth.user?.status}:${auth.user?.role}`} context={context} />;
+}
+function ReturnList({ context }: { context: ResolutionContext }) {
+  const { page, setPage, status, setStatus } = useStatusPageQuery(Object.keys(returnStatuses));
+  const resource = usePrivateRead<ReturnListDTO>(`${contextPrefix(context)}/returns?page=${page}&pageSize=20${status ? `&status=${status}` : ""}`); const data = resource.data;
+  return <ReturnPage context={context} title={context === "ADMIN" ? "Черга повернень" : context === "SELLER" ? "Повернення магазину" : "Мої повернення"}><p>Фізичні повернення всіх товарів замовлення. Рішення у спорі може бути ухвалене, поки фізичне повернення ще триває.</p><div className="checkout-order-toolbar"><div className="field"><label htmlFor="return-status">Стан повернення</label><select id="return-status" value={status} onChange={event => { setStatus(event.target.value); }}><option value="">Усі стани</option>{Object.entries(returnStatuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div><button type="button" className="button button-secondary" disabled={resource.status === "loading"} onClick={() => { void resource.refresh(); }}>Оновити список</button></div>{!!resource.error && <ResolutionFailure error={resource.error} />}{!data && !resource.error && <Loading>Завантажуємо повернення…</Loading>}{data && <>{data.items.length ? <div className="resolution-list">{data.items.map(item => <article className="panel resolution-card" key={item.id}><div><span className="kicker">ПОВЕРНЕННЯ № {item.publicNumber}</span><h2>Замовлення № {item.orderPublicNumber}</h2><p>{returnReasons[item.reason]} · {returnStatuses[item.status]}</p><p>{date(item.requestedAt)}</p>{item.mode === "DISPUTE_REQUIRED" && <p>За рішенням адміністратора · повернення ще триває</p>}{item.mode === "DISPUTE_PENDING" && <p>На розгляді у спорі</p>}{item.mode === "DISPUTE_CLOSED" && <p>Розгляд отримання завершено. Перегляньте підставу в поверненні.</p>}</div><Link className="button button-secondary" to={`${contextPrefix(context)}/returns/${encodeURIComponent(item.id)}`}>Переглянути повернення</Link></article>)}</div> : <section className="panel checkout-empty"><h2>Повернень за цими умовами немає</h2><p>Спробуйте інший стан або оновіть список.</p></section>}<nav className="checkout-pagination" aria-label="Сторінки повернень"><button type="button" className="button button-secondary" disabled={resource.status === "loading" || data.page <= 1} onClick={() => setPage(data.page - 1)}>Попередня</button><span>Сторінка {data.page} із {Math.max(1, Math.ceil(data.total / data.pageSize))} · Усього: {data.total}</span><button type="button" className="button button-secondary" disabled={resource.status === "loading" || data.page * data.pageSize >= data.total} onClick={() => setPage(data.page + 1)}>Наступна</button></nav></>}</ReturnPage>;
+}
+export function ReturnDetailPage({ context = "BUYER" }: { context?: ResolutionContext }) {
+  const auth = useAuth(); const state = useResolution(); const { returnId = "" } = useParams();
+  return state.denied ? <Denied context={context} /> : <ReturnDetail key={`${context}:${auth.user?.id}:${auth.user?.status}:${auth.user?.role}:${returnId}`} context={context} returnId={returnId} />;
+}
+function ReturnDetail({ context, returnId }: { context: ResolutionContext; returnId: string }) {
+  const resource = usePrivateRead<ReturnDetailDTO>(`${contextPrefix(context)}/returns/${encodeURIComponent(returnId)}`); const detail = resource.data;
+  useResolutionReconcile("return", returnId, context, resource);
+  // Escalation is an order command; its receipt must still refresh this Return.
+  useResolutionReconcile("order", detail?.storeOrderId ?? "", context, resource);
+  return <ReturnPage context={context} title={detail ? `Повернення № ${detail.publicNumber}` : "Деталі повернення"}><button type="button" className="button button-secondary resolution-refresh" disabled={resource.status === "loading"} onClick={() => { void resource.refresh(); }}>Оновити повернення</button>{!!resource.error && <ResolutionFailure error={resource.error} />}{!detail && !resource.error && <Loading>Завантажуємо повернення…</Loading>}{detail && <><ReturnSummary detail={detail} context={context} /><ReturnActions key={`${detail.id}:${detail.version}:${detail.dispute?.version}`} detail={detail} context={context} ready={resource.status === "ready"} refreshReturn={resource.refresh} /><ReturnTimeline history={detail.history} /></>}</ReturnPage>;
+}
+export function ReturnSummary({ detail, context }: { detail: ReturnDetailDTO; context: ResolutionContext }) {
+  const outcome = returnOutcomeText(detail);
+  return <><section className="panel resolution-detail-summary"><h2>Замовлення № {detail.orderPublicNumber}</h2><Link className="text-link" to={`${contextPrefix(context)}/orders/${encodeURIComponent(detail.storeOrderId)}`}>Переглянути замовлення</Link><p>{returnStatuses[detail.status]} · {date(detail.requestedAt)}</p><p><strong>{returnReasons[detail.reason]}</strong></p>{detail.comment && <p className="resolution-text">{detail.comment}</p>}{detail.decisionReason && <p className="resolution-text">Пояснення рішення: {detail.decisionReason}</p>}<p>Повна сума товарів: <strong>{formatMoney(detail.order.itemsSubtotalMinor)}</strong> · {detail.order.allocationStatus}</p>{outcome && <Notice>{outcome}</Notice>}{detail.status === "REFUNDED" && <p>{restockNames[detail.restockDecision]}</p>}</section>
+    {detail.dispute && <section className="panel resolution-decision"><h2>{detail.dispute.returnRequired ? "Початкове умовне рішення у спорі" : "Пов’язаний спір"}</h2>{detail.dispute.decision && <p>Рішення на користь {detail.dispute.decision === "BUYER" ? "покупця" : "магазину"}{detail.dispute.returnRequired ? ", за умови отримання фізичного повернення" : ""}.{detail.dispute.resolvedAt && <> {date(detail.dispute.resolvedAt)}</>}</p>}<Link className="text-link" to={`${contextPrefix(context)}/disputes/${encodeURIComponent(detail.dispute.id)}`}>Спір № {detail.dispute.publicNumber}: обґрунтування й докази</Link></section>}
+    {detail.receiptAdjudication && <section className="panel resolution-decision"><h2>Окреме рішення щодо отримання повернення</h2><p>{receiptFindings[detail.receiptAdjudication.finding]} · Адміністратор · {date(detail.receiptAdjudication.decidedAt)}</p><p className="resolution-text">{detail.receiptAdjudication.reason}</p>{detail.dispute?.decision === "BUYER" && detail.dispute.returnRequired && <p>Початкове рішення на користь покупця збережене. Його умову щодо отримання повернення не встановлено.</p>}</section>}
+    <section className="panel return-tracking"><h2>Два відправлення</h2><div><h3>Відправлення покупцю</h3>{detail.order.shipment?.carrier ? <p>{detail.order.shipment.carrier} · {detail.order.shipment.trackingNumber}</p> : <p>Дані відправлення недоступні.</p>}</div><div><h3>Зворотне відправлення магазину</h3>{detail.returnShippedAt ? <><p>{detail.returnCarrier} · {detail.returnTrackingNumber}</p><p>Відправлено {date(detail.returnShippedAt)}</p></> : <p>Зворотне відправлення ще не підтверджене.</p>}{detail.returnReceivedAt && <p>Отримано повернення {date(detail.returnReceivedAt)}</p>}{detail.refundedAt && <p>суму в обліку повернено {date(detail.refundedAt)}</p>}</div></section>
+    <section className="panel"><h2>Усі товари повернення</h2><ul className="fulfillment-lines">{detail.order.items.map((item, index) => <li key={`${item.productId}:${item.variantId ?? "simple"}:${index}`}><div><h3>{item.productName}</h3>{item.variantName && item.variantName !== item.selectedOptions.map(option => `${option.optionName}: ${option.valueName}`).join(" · ").slice(0, 255) && <p>{item.variantName}</p>}{item.selectedOptions.length > 0 && <p>{item.selectedOptions.map(option => `${option.optionName}: ${option.valueName}`).join(" · ")}</p>}{item.sku && <p>Артикул: {item.sku}</p>}<p>{item.quantity} шт. × {formatMoney(item.unitPriceMinor)}</p>{item.regularUnitPriceMinor !== item.unitPriceMinor && <p>Звичайна ціна: <del>{formatMoney(item.regularUnitPriceMinor)}</del></p>}</div><strong>{formatMoney(item.lineTotalMinor)}</strong></li>)}</ul></section></>;
+}
+export function ReturnTimeline({ history }: { history: ReturnDetailDTO["history"] }) {
+  return <section className="panel checkout-history"><h2>Історія повернення</h2>{history.length ? <ol>{orderedReturnEvents(history).map(event => <li key={event.id}><span className="checkout-history-dot" aria-hidden="true" /><div><strong>{returnActionNames[event.action]}</strong><p>{date(event.occurredAt)} · {event.actorType === "BUYER" ? "Покупець" : event.actorType === "STORE" ? "Магазин" : event.actorType === "ADMIN" ? "Адміністратор" : "Система"}</p>{event.reason && <p className="resolution-text">{event.reason}</p>}{event.finding && <p>{receiptFindings[event.finding]}</p>}{event.restockDecision !== "PENDING" && <p>{restockNames[event.restockDecision]}</p>}</div></li>)}</ol> : <p>Збережена історія цього повернення недоступна. Показано лише підтверджені відомості вище.</p>}</section>;
+}

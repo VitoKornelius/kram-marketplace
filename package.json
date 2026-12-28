@@ -1,0 +1,30 @@
+{
+  "name": "marketplace-v1",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=24.11.0 <25"
+  },
+  "scripts": {
+    "dev": "docker compose up --build",
+    "build": "npm run build -w @marketplace/shared && npm run build -w @marketplace/api && npm run build -w @marketplace/web",
+    "typecheck": "npm run build -w @marketplace/shared && npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "db:format": "npm run db:format -w @marketplace/api",
+    "db:validate": "npm run db:validate -w @marketplace/api",
+    "db:generate": "npm run db:generate -w @marketplace/api",
+    "db:deploy": "npm run db:deploy -w @marketplace/api",
+    "docker:up": "docker compose up -d --build",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs --tail=100 -f"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "@types/node": "24.10.1"
+  }
+}

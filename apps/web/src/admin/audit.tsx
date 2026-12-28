@@ -1,0 +1,28 @@
+import { Link, useLocation, useParams } from "react-router-dom";
+import type { AdminAuditChange, AdminAuditEntry, AdminAuditPage as AuditPageDTO, SafeAuditValue } from "@marketplace/shared";
+import { Notice } from "../components";
+import { AdminAccess, AdminFailure, AdminPage, Filters, ListBoundary, Pagination, ReadState, Snapshot, date, useListNavigation } from "./common";
+import { adminFilterSearch, adminListPath, parseAdminFilters, validAdminId, type AdminFilters } from "./filters";
+import { useAdminRead } from "./hooks";
+
+const fieldLabels: Record<string, string> = { status: "Стан", publicationStatus: "Стан публікації", version: "Версія", isActive: "Активність", assignedAdminId: "Відповідальний адміністратор", resolutionAction: "Рішення", key: "Ключ налаштування", value: "Значення", invalid: "Некоректне значення", orderVersion: "Версія замовлення", disputeVersion: "Версія спору", returnVersion: "Версія повернення", allocationVersion: "Версія розподілу", orderStatus: "Стан замовлення", allocationStatus: "Стан розподілу", decision: "Рішення на користь", returnRequired: "Потрібне повернення" };
+function scalar(value: SafeAuditValue | undefined) { return value === undefined || value === null ? "—" : value === true ? "Так" : value === false ? "Ні" : String(value); }
+export function AuditChange({ change }: { change: AdminAuditChange }) {
+  if (!change.available) return <Notice>Деталі зміни недоступні для цього історичного запису. Основні відомості збережено.</Notice>;
+  const keys = [...new Set([...Object.keys(change.before ?? {}), ...Object.keys(change.after ?? {})])];
+  return <><div className="admin-table-wrap"><table className="admin-table"><caption>Дозволена проєкція зміни</caption><thead><tr><th>Поле</th><th>До</th><th>Після</th></tr></thead><tbody>{keys.map(key => <tr key={key}><th>{fieldLabels[key] ?? key}</th><td className="admin-plain">{scalar(change.before?.[key])}</td><td className="admin-plain">{scalar(change.after?.[key])}</td></tr>)}</tbody></table></div>{Object.keys(change.references).length > 0 && <dl className="admin-details">{Object.entries(change.references).map(([key, id]) => <div key={key}><dt>{key}</dt><dd>{key === "targetAuditId" ? <Link to={`/admin/audit-log/${id}`}>{id}</Link> : id}</dd></div>)}</dl>}</>;
+}
+export function AdminAuditPage() { return <AdminAccess><ListBoundary kind="audit">{filters => <AuditList filters={filters} />}</ListBoundary></AdminAccess>; }
+function AuditList({ filters }: { filters: AdminFilters }) {
+  const resource = useAdminRead<AuditPageDTO>(adminListPath("audit", filters)); const navigation = useListNavigation(filters);
+  return <AdminPage title="Журнал аудиту" intro="Незмінний журнал успішних адміністративних дій. Доступний лише перегляд дозволених відомостей."><Filters key={navigation.search} kind="audit" filters={filters} fields={[{ key: "adminId", label: "ID адміністратора" }, { key: "action", label: "Точна дія", placeholder: "USER_BLOCKED" }, { key: "entityType", label: "Тип об’єкта", placeholder: "USER" }, { key: "entityId", label: "ID об’єкта" }, { key: "requestId", label: "ID запиту" }, { key: "from", label: "Від UTC (включно)", placeholder: "2026-10-01T00:00:00Z" }, { key: "to", label: "До UTC (не включно)", placeholder: "2026-11-01T00:00:00Z" }]} /><p>Межі часу задаються парою: початок включено, кінець не включено. Найновіші записи показано першими.</p><ReadState resource={resource} empty={resource.data?.items.length === 0}>{resource.data && <><Snapshot asOf={resource.data.asOf} /><div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>Час</th><th>Адміністратор</th><th>Дія</th><th>Об’єкт</th><th>Причина</th></tr></thead><tbody>{resource.data.items.map(entry => <tr key={entry.id}><td><Link to={`/admin/audit-log/${entry.id}${navigation.search}`}>{date(entry.createdAt)}</Link></td><td>{entry.author.name}</td><td>{entry.action}</td><td>{entry.entityType}<small>{entry.entityId}</small></td><td className="admin-plain">{entry.reason}</td></tr>)}</tbody></table></div></>}</ReadState>{resource.data && <Pagination data={resource.data} onPage={navigation.page} disabled={resource.status === "loading"} />}</AdminPage>;
+}
+export function AdminAuditDetailPage() {
+  const { auditId = "" } = useParams(); const location = useLocation(); let back = "/admin/audit-log";
+  try { back += adminFilterSearch(parseAdminFilters("audit", location.search)); } catch { /* Ignore invalid list return state. */ }
+  return <AdminAccess>{validAdminId(auditId) ? <AuditDetail key={auditId} id={auditId.toLowerCase()} back={back} /> : <AdminPage title="Запис недоступний"><AdminFailure error={new Error("Некоректний ID запису аудиту.")} /><Link to={back}>До журналу</Link></AdminPage>}</AdminAccess>;
+}
+function AuditDetail({ id, back }: { id: string; back: string }) {
+  const resource = useAdminRead<AdminAuditEntry>(`/admin/audit-log/${id}`); const entry = resource.data;
+  return <AdminPage title="Запис журналу аудиту"><Link to={back}>← До журналу аудиту</Link><ReadState resource={resource}>{entry && <><section className="panel"><dl className="admin-details"><dt>Час</dt><dd>{date(entry.createdAt)}</dd><dt>Адміністратор</dt><dd><Link to={`/admin/users/${entry.author.id}`}>{entry.author.name}</Link></dd><dt>Дія</dt><dd>{entry.action}</dd><dt>Тип об’єкта</dt><dd>{entry.entityType}</dd><dt>ID об’єкта</dt><dd>{entry.entityId}</dd><dt>ID запиту</dt><dd>{entry.requestId}</dd><dt>Причина</dt><dd className="admin-plain">{entry.reason}</dd></dl></section><section className="panel"><h2>Зміна стану</h2><AuditChange change={entry.change} /></section></>}</ReadState></AdminPage>;
+}

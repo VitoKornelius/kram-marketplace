@@ -1,0 +1,13 @@
+node_modules
+**/node_modules
+**/dist
+**/generated
+.git
+.env
+.local
+.cache
+*.log
+apps/api/data/uploads
+transfer
+marketplace-master-context-user-copy.md
+marketplace-implementation-plan-v1.md

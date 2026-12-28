@@ -1,0 +1,622 @@
+// Commerce domain: master-context §§480–529 and final amendments §§575–585.
+// SQL CHECKs, partial unique indexes and immutable-log guards live in migrations.
+
+enum CheckoutOrderStatus {
+  PENDING_PAYMENT
+  PAID
+  EXPIRED
+  CANCELLED
+}
+
+enum DeliveryMethod {
+  BRANCH
+  COURIER
+}
+
+enum StoreOrderStatus {
+  PENDING_PAYMENT
+  PAID
+  CONFIRMED
+  PROCESSING
+  SHIPPED
+  COMPLETED
+  CANCELLED
+  DISPUTED
+  REFUNDED
+  EXPIRED
+}
+
+enum PaymentStatus {
+  PENDING
+  PROCESSING
+  PAID
+  PARTIALLY_REFUNDED
+  REFUNDED
+  FAILED
+  CANCELLED
+}
+
+enum PaymentAllocationStatus {
+  HELD
+  DISPUTED
+  RELEASED
+  REFUNDED
+  // Reserved for a future payout workflow; no V1 operation enters this state.
+  PAID_OUT
+}
+
+enum ShipmentStatus {
+  PENDING
+  SHIPPED
+  RECEIVED_CONFIRMED
+}
+
+enum OrderActorType {
+  BUYER
+  STORE
+  ADMIN
+  SYSTEM
+}
+
+enum CancellationReason {
+  BUYER_CHANGED_MIND
+  BUYER_ORDER_MISTAKE
+  SELLER_OUT_OF_STOCK
+  SELLER_ITEM_DAMAGED
+  SELLER_CANNOT_FULFILL
+  ADMIN_DECISION
+  OTHER
+}
+
+enum ReturnStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+  RETURN_SHIPPED
+  RETURN_RECEIVED
+  REFUNDED
+  CANCELLED
+}
+
+enum ReturnReason {
+  WRONG_ITEM
+  DAMAGED
+  NOT_AS_DESCRIBED
+  MISSING_ITEMS
+  OTHER
+}
+
+enum RestockDecision {
+  PENDING
+  RESTOCK
+  DO_NOT_RESTOCK
+}
+
+enum DisputeStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED
+}
+
+enum DisputeDecision {
+  BUYER
+  STORE
+}
+
+enum DisputeReason {
+  NOT_RECEIVED
+  WRONG_ITEM
+  DAMAGED
+  NOT_AS_DESCRIBED
+  MISSING_ITEMS
+  OTHER
+}
+
+enum InventoryMovementReason {
+  INITIAL_STOCK
+  SELLER_ADJUSTMENT
+  PAYMENT_CAPTURE
+  ORDER_CANCELLATION
+  RETURN_RESTOCK
+}
+
+enum IdempotencyStatus {
+  PROCESSING
+  SUCCEEDED
+  FAILED
+}
+
+model Cart {
+  id             String          @id @default(uuid()) @db.Uuid
+  userId         String          @unique @db.Uuid
+  version        Int             @default(1)
+  createdAt      DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime        @updatedAt @db.Timestamptz(3)
+  user           User            @relation("UserCart", fields: [userId], references: [id], onDelete: Restrict)
+  items          CartItem[]
+  checkoutQuotes CheckoutQuote[] @relation("CheckoutQuoteSourceCart")
+  checkouts      CheckoutOrder[] @relation("CheckoutSourceCart")
+
+  @@unique([id, userId])
+}
+
+model CartItem {
+  id                  String          @id @default(uuid()) @db.Uuid
+  cartId              String          @db.Uuid
+  productId           String          @db.Uuid
+  variantId           String?         @db.Uuid
+  // Canonical product:<uuid> or variant:<uuid>; checked against the target in SQL.
+  itemKey             String          @db.VarChar(64)
+  quantity            Int
+  isSelected          Boolean         @default(true)
+  addedUnitPriceMinor BigInt?
+  displaySnapshot     Json?           @db.JsonB
+  addedAt             DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime        @updatedAt @db.Timestamptz(3)
+  cart                Cart            @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product             Product         @relation("CartItemProduct", fields: [productId], references: [id], onDelete: Restrict)
+  variant             ProductVariant? @relation("CartItemVariant", fields: [variantId, productId], references: [id, productId], onDelete: Restrict)
+
+  @@unique([cartId, itemKey])
+  @@index([productId])
+  @@index([variantId, productId])
+}
+
+// Nonfinancial, immutable five-minute agreement. A linked checkout consumes it;
+// only unconsumed expired quotes may be removed by the bounded cleanup service.
+model CheckoutQuote {
+  id            String         @id @default(uuid()) @db.Uuid
+  buyerId       String         @db.Uuid
+  sourceCartId  String         @db.Uuid
+  cartVersion   Int
+  tokenHash     String         @unique @db.Char(64)
+  snapshot      Json           @db.JsonB
+  createdAt     DateTime       @default(now()) @db.Timestamptz(3)
+  expiresAt     DateTime       @db.Timestamptz(3)
+  buyer         User           @relation("CheckoutQuoteBuyer", fields: [buyerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  // SQL also enforces (sourceCartId, buyerId) -> Cart(id, userId).
+  sourceCart    Cart           @relation("CheckoutQuoteSourceCart", fields: [sourceCartId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  checkoutOrder CheckoutOrder? @relation("CheckoutOrderQuote")
+
+  @@unique([id, buyerId, sourceCartId])
+  @@index([buyerId, expiresAt])
+  @@index([expiresAt])
+}
+
+model CheckoutOrder {
+  id                  String                    @id @default(uuid()) @db.Uuid
+  publicNumber        BigInt                    @unique @default(autoincrement())
+  buyerId             String                    @db.Uuid
+  // Nullable only for legacy rows; SQL keeps both fields immutable from insert
+  // and enforces quote/cart/buyer ownership with additional composite FKs.
+  quoteId             String?                   @unique @db.Uuid
+  sourceCartId        String?                   @db.Uuid
+  status              CheckoutOrderStatus       @default(PENDING_PAYMENT)
+  currency            String                    @default("UAH") @db.Char(3)
+  totalAmountMinor    BigInt
+  idempotencyKey      String                    @db.VarChar(128)
+  successfulPaymentId String?                   @unique @db.Uuid
+  paidAt              DateTime?                 @db.Timestamptz(3)
+  expiresAt           DateTime                  @db.Timestamptz(3)
+  version             Int                       @default(0)
+  createdAt           DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime                  @updatedAt @db.Timestamptz(3)
+  buyer               User                      @relation("CheckoutBuyer", fields: [buyerId], references: [id], onDelete: Restrict)
+  quote               CheckoutQuote?            @relation("CheckoutOrderQuote", fields: [quoteId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  sourceCart          Cart?                     @relation("CheckoutSourceCart", fields: [sourceCartId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  // SQL additionally guarantees this payment belongs to this checkout and was paid.
+  successfulPayment   Payment?                  @relation("CheckoutSuccessfulPayment", fields: [successfulPaymentId], references: [id], onDelete: Restrict)
+  deliverySnapshot    CheckoutDeliverySnapshot?
+  storeOrders         StoreOrder[]
+  payments            Payment[]                 @relation("CheckoutPaymentAttempts")
+
+  @@unique([buyerId, idempotencyKey])
+  @@unique([id, buyerId])
+  @@index([buyerId, createdAt])
+  @@index([status, expiresAt])
+}
+
+model CheckoutDeliverySnapshot {
+  id                 String         @id @default(uuid()) @db.Uuid
+  checkoutOrderId    String         @unique @db.Uuid
+  recipientFirstName String         @db.VarChar(100)
+  recipientLastName  String         @db.VarChar(100)
+  recipientPhone     String         @db.VarChar(32)
+  recipientEmail     String         @db.VarChar(254)
+  city               String         @db.VarChar(160)
+  deliveryMethod     DeliveryMethod
+  requestedCarrier   String         @db.VarChar(80)
+  branchNumber       String?        @db.VarChar(120)
+  addressLine        String?        @db.VarChar(500)
+  postalCode         String?        @db.VarChar(20)
+  deliveryNote       String?
+  createdAt          DateTime       @default(now()) @db.Timestamptz(3)
+  checkoutOrder      CheckoutOrder  @relation(fields: [checkoutOrderId], references: [id], onDelete: Restrict)
+}
+
+model StoreOrder {
+  id                 String               @id @default(uuid()) @db.Uuid
+  publicNumber       String               @unique @db.VarChar(64)
+  checkoutOrderId    String               @db.Uuid
+  sequenceNumber     Int
+  storeId            String               @db.Uuid
+  // Immutable public name at agreement time; null remains an honest legacy gap.
+  storeNameSnapshot  String?              @db.VarChar(100)
+  buyerId            String               @db.Uuid
+  status             StoreOrderStatus     @default(PENDING_PAYMENT)
+  currency           String               @default("UAH") @db.Char(3)
+  itemsSubtotalMinor BigInt
+  commissionRateBps  Int
+  platformFeeMinor   BigInt
+  sellerAmountMinor  BigInt
+  confirmedAt        DateTime?            @db.Timestamptz(3)
+  processingAt       DateTime?            @db.Timestamptz(3)
+  shippedAt          DateTime?            @db.Timestamptz(3)
+  completedAt        DateTime?            @db.Timestamptz(3)
+  cancelledAt        DateTime?            @db.Timestamptz(3)
+  disputedAt         DateTime?            @db.Timestamptz(3)
+  refundedAt         DateTime?            @db.Timestamptz(3)
+  version            Int                  @default(0)
+  createdAt          DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime             @updatedAt @db.Timestamptz(3)
+  checkoutOrder      CheckoutOrder        @relation(fields: [checkoutOrderId, buyerId], references: [id, buyerId], onDelete: Restrict)
+  store              Store                @relation("StoreOrders", fields: [storeId], references: [id], onDelete: Restrict)
+  buyer              User                 @relation("StoreOrderBuyer", fields: [buyerId], references: [id], onDelete: Restrict)
+  items              OrderItem[]
+  paymentAllocation  PaymentAllocation?
+  shipment           Shipment?
+  cancellation       OrderCancellation?
+  returnRequest      ReturnRequest?
+  dispute            Dispute?
+  statusHistory      OrderStatusHistory[]
+  storeReview        StoreReview?         @relation("StoreReviewVerifiedOrder")
+  messages           Message[]            @relation("MessageStoreOrder")
+
+  @@unique([checkoutOrderId, storeId])
+  @@unique([checkoutOrderId, sequenceNumber])
+  @@unique([id, storeId])
+  @@unique([id, storeId, buyerId])
+  @@unique([id, checkoutOrderId])
+  @@index([storeId, status, createdAt])
+  @@index([buyerId, createdAt])
+  @@index([status, shippedAt])
+}
+
+model OrderItem {
+  id                    String              @id @default(uuid()) @db.Uuid
+  storeOrderId          String              @db.Uuid
+  // Historical identity only: intentionally no CartItem FK, so cleanup/re-add is legal.
+  sourceCartItemId      String?             @db.Uuid
+  // Denormalized solely to enforce the same-store product/order invariant by FK.
+  storeId               String              @db.Uuid
+  productId             String              @db.Uuid
+  variantId             String?             @db.Uuid
+  productName           String              @db.VarChar(255)
+  productSlug           String              @db.VarChar(255)
+  variantName           String?             @db.VarChar(255)
+  selectedOptions       Json                @default("{}") @db.JsonB
+  sku                   String?             @db.VarChar(100)
+  imageUrl              String?
+  regularUnitPriceMinor BigInt
+  unitPriceMinor        BigInt
+  discountMinor         BigInt
+  quantity              Int
+  lineTotalMinor        BigInt
+  currency              String              @default("UAH") @db.Char(3)
+  createdAt             DateTime            @default(now()) @db.Timestamptz(3)
+  storeOrder            StoreOrder          @relation(fields: [storeOrderId, storeId], references: [id, storeId], onDelete: Restrict)
+  product               Product             @relation("OrderItemProduct", fields: [productId, storeId], references: [id, storeId], onDelete: Restrict)
+  variant               ProductVariant?     @relation("OrderItemVariant", fields: [variantId, productId], references: [id, productId], onDelete: Restrict)
+  inventoryMovements    InventoryMovement[]
+  productReview         ProductReview?      @relation("ProductReviewVerifiedItem")
+
+  @@unique([id, productId])
+  @@unique([storeOrderId, sourceCartItemId])
+  @@index([storeOrderId, storeId])
+  @@index([productId, storeId])
+  @@index([variantId, productId])
+}
+
+model Payment {
+  id                 String              @id @default(uuid()) @db.Uuid
+  publicNumber       BigInt              @unique @default(autoincrement())
+  checkoutOrderId    String              @db.Uuid
+  // Controlled backend key (§577); V1 accepts DEMO only.
+  provider           String              @default("DEMO") @db.VarChar(40)
+  providerPaymentId  String?             @db.VarChar(255)
+  status             PaymentStatus       @default(PENDING)
+  totalAmountMinor   BigInt
+  currency           String              @default("UAH") @db.Char(3)
+  idempotencyKey     String              @unique @db.VarChar(128)
+  failureCode        String?             @db.VarChar(80)
+  failureMessage     String?
+  processingAt       DateTime?           @db.Timestamptz(3)
+  paidAt             DateTime?           @db.Timestamptz(3)
+  failedAt           DateTime?           @db.Timestamptz(3)
+  version            Int                 @default(0)
+  createdAt          DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime            @updatedAt @db.Timestamptz(3)
+  checkoutOrder      CheckoutOrder       @relation("CheckoutPaymentAttempts", fields: [checkoutOrderId], references: [id], onDelete: Restrict)
+  successfulCheckout CheckoutOrder?      @relation("CheckoutSuccessfulPayment")
+  allocations        PaymentAllocation[]
+  // Partial uniques: (checkoutOrderId) WHERE paidAt IS NOT NULL;
+  // (checkoutOrderId) WHERE status IN ('PENDING', 'PROCESSING');
+  // (provider, providerPaymentId) WHERE providerPaymentId IS NOT NULL.
+
+  @@unique([id, checkoutOrderId])
+  @@index([checkoutOrderId, status])
+  @@index([status, processingAt])
+}
+
+model PaymentAllocation {
+  id                String                           @id @default(uuid()) @db.Uuid
+  paymentId         String                           @db.Uuid
+  storeOrderId      String                           @unique @db.Uuid
+  storeId           String                           @db.Uuid
+  // Shared FK component guarantees the payment and store order share a checkout.
+  checkoutOrderId   String                           @db.Uuid
+  grossAmountMinor  BigInt
+  commissionRateBps Int
+  platformFeeMinor  BigInt
+  sellerAmountMinor BigInt
+  currency          String                           @default("UAH") @db.Char(3)
+  status            PaymentAllocationStatus          @default(HELD)
+  heldAt            DateTime?                        @db.Timestamptz(3)
+  releasedAt        DateTime?                        @db.Timestamptz(3)
+  disputedAt        DateTime?                        @db.Timestamptz(3)
+  refundedAt        DateTime?                        @db.Timestamptz(3)
+  paidOutAt         DateTime?                        @db.Timestamptz(3)
+  version           Int                              @default(0)
+  createdAt         DateTime                         @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime                         @updatedAt @db.Timestamptz(3)
+  payment           Payment                          @relation(fields: [paymentId, checkoutOrderId], references: [id, checkoutOrderId], onDelete: Restrict)
+  storeOrder        StoreOrder                       @relation(fields: [storeOrderId, checkoutOrderId], references: [id, checkoutOrderId], onDelete: Restrict)
+  store             Store                            @relation("StorePaymentAllocations", fields: [storeId], references: [id], onDelete: Restrict)
+  statusHistory     PaymentAllocationStatusHistory[]
+  // SQL FK (storeOrderId, storeId) additionally enforces ownership of allocation.
+
+  @@unique([paymentId, storeOrderId])
+  @@unique([storeOrderId, checkoutOrderId])
+  @@index([storeId, status])
+  @@index([paymentId, checkoutOrderId])
+}
+
+model PaymentAllocationStatusHistory {
+  id                  String                   @id @default(uuid()) @db.Uuid
+  paymentAllocationId String                   @db.Uuid
+  fromStatus          PaymentAllocationStatus?
+  toStatus            PaymentAllocationStatus
+  actorType           OrderActorType
+  actorUserId         String?                  @db.Uuid
+  reason              String?
+  createdAt           DateTime                 @default(now()) @db.Timestamptz(3)
+  paymentAllocation   PaymentAllocation        @relation(fields: [paymentAllocationId], references: [id], onDelete: Restrict)
+  actorUser           User?                    @relation("AllocationHistoryActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([paymentAllocationId, createdAt, id])
+  @@index([actorUserId])
+}
+
+model Shipment {
+  id                  String         @id @default(uuid()) @db.Uuid
+  storeOrderId        String         @unique @db.Uuid
+  carrier             String?        @db.VarChar(80)
+  trackingNumber      String?        @db.VarChar(120)
+  status              ShipmentStatus @default(PENDING)
+  shippedAt           DateTime?      @db.Timestamptz(3)
+  receivedConfirmedAt DateTime?      @db.Timestamptz(3)
+  createdAt           DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime       @updatedAt @db.Timestamptz(3)
+  storeOrder          StoreOrder     @relation(fields: [storeOrderId], references: [id], onDelete: Restrict)
+
+  // Partial unique (carrier, trackingNumber) WHERE trackingNumber IS NOT NULL.
+  @@index([status, shippedAt])
+}
+
+model OrderCancellation {
+  id                String             @id @default(uuid()) @db.Uuid
+  storeOrderId      String             @unique @db.Uuid
+  initiatedByType   OrderActorType
+  initiatedByUserId String?            @db.Uuid
+  reason            CancellationReason
+  comment           String?
+  previousStatus    StoreOrderStatus
+  cancelledAt       DateTime           @default(now()) @db.Timestamptz(3)
+  createdAt         DateTime           @default(now()) @db.Timestamptz(3)
+  storeOrder        StoreOrder         @relation(fields: [storeOrderId], references: [id], onDelete: Restrict)
+  initiatedByUser   User?              @relation("CancellationActor", fields: [initiatedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([initiatedByUserId])
+}
+
+model ReturnRequest {
+  id                   String               @id @default(uuid()) @db.Uuid
+  publicNumber         BigInt               @unique @default(autoincrement())
+  storeOrderId         String               @unique @db.Uuid
+  disputeId            String?              @unique @db.Uuid
+  buyerId              String               @db.Uuid
+  storeId              String               @db.Uuid
+  reason               ReturnReason
+  comment              String?
+  status               ReturnStatus         @default(REQUESTED)
+  approvedByUserId     String?              @db.Uuid
+  decisionReason       String?
+  returnCarrier        String?              @db.VarChar(80)
+  returnTrackingNumber String?              @db.VarChar(120)
+  requestedAt          DateTime             @default(now()) @db.Timestamptz(3)
+  approvedAt           DateTime?            @db.Timestamptz(3)
+  rejectedAt           DateTime?            @db.Timestamptz(3)
+  returnShippedAt      DateTime?            @db.Timestamptz(3)
+  returnReceivedAt     DateTime?            @db.Timestamptz(3)
+  refundedAt           DateTime?            @db.Timestamptz(3)
+  restockDecision      RestockDecision      @default(PENDING)
+  restockedAt          DateTime?            @db.Timestamptz(3)
+  version              Int                  @default(0)
+  createdAt            DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime             @updatedAt @db.Timestamptz(3)
+  storeOrder           StoreOrder           @relation(fields: [storeOrderId, storeId, buyerId], references: [id, storeId, buyerId], onDelete: Restrict)
+  dispute              Dispute?             @relation(fields: [disputeId, storeOrderId], references: [id, storeOrderId], onDelete: Restrict)
+  buyer                User                 @relation("ReturnBuyer", fields: [buyerId], references: [id], onDelete: Restrict)
+  store                Store                @relation("StoreReturns", fields: [storeId], references: [id], onDelete: Restrict)
+  approvedByUser       User?                @relation("ReturnApprover", fields: [approvedByUserId], references: [id], onDelete: Restrict)
+  events               ReturnRequestEvent[]
+
+  @@unique([storeOrderId, storeId, buyerId])
+  @@unique([disputeId, storeOrderId])
+  @@index([status, createdAt])
+  @@index([storeId, status])
+  @@index([buyerId, createdAt])
+  @@index([approvedByUserId])
+}
+
+model ReturnRequestEvent {
+  id              String         @id @default(uuid()) @db.Uuid
+  returnRequestId String         @db.Uuid
+  returnVersion   Int
+  fromStatus      ReturnStatus?
+  toStatus        ReturnStatus
+  action          String         @db.VarChar(40)
+  actorType       OrderActorType
+  actorUserId     String?        @db.Uuid
+  reason          String?
+  metadata        Json           @default("{\"schemaVersion\":1}") @db.JsonB
+  createdAt       DateTime       @default(now()) @db.Timestamptz(3)
+  returnRequest   ReturnRequest  @relation(fields: [returnRequestId], references: [id], onDelete: Restrict)
+  actorUser       User?          @relation("ReturnEventActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  // The unique index is the canonical timeline access path: returnVersion ASC.
+  @@unique([returnRequestId, returnVersion])
+  @@index([actorUserId])
+}
+
+model Dispute {
+  id              String            @id @default(uuid()) @db.Uuid
+  publicNumber    BigInt            @unique @default(autoincrement())
+  storeOrderId    String            @unique @db.Uuid
+  buyerId         String            @db.Uuid
+  storeId         String            @db.Uuid
+  openedByUserId  String            @db.Uuid
+  reason          DisputeReason
+  description     String
+  status          DisputeStatus     @default(OPEN)
+  decision        DisputeDecision?
+  returnRequired  Boolean           @default(false)
+  assignedAdminId String?           @db.Uuid
+  decisionReason  String?
+  openedAt        DateTime          @default(now()) @db.Timestamptz(3)
+  resolvedAt      DateTime?         @db.Timestamptz(3)
+  version         Int               @default(0)
+  createdAt       DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime          @updatedAt @db.Timestamptz(3)
+  storeOrder      StoreOrder        @relation(fields: [storeOrderId, storeId, buyerId], references: [id, storeId, buyerId], onDelete: Restrict)
+  buyer           User              @relation("DisputeBuyer", fields: [buyerId], references: [id], onDelete: Restrict)
+  store           Store             @relation("StoreDisputes", fields: [storeId], references: [id], onDelete: Restrict)
+  openedByUser    User              @relation("DisputeOpener", fields: [openedByUserId], references: [id], onDelete: Restrict)
+  assignedAdmin   User?             @relation("DisputeAdmin", fields: [assignedAdminId], references: [id], onDelete: Restrict)
+  returnRequest   ReturnRequest?
+  evidence        DisputeEvidence[]
+  uploadedFiles   UploadedFile[]
+
+  @@unique([id, storeOrderId])
+  @@unique([storeOrderId, storeId, buyerId])
+  @@index([status, createdAt])
+  @@index([storeId, status])
+  @@index([buyerId, createdAt])
+  @@index([assignedAdminId, status])
+  @@index([openedByUserId])
+}
+
+model DisputeEvidence {
+  id               String        @id @default(uuid()) @db.Uuid
+  disputeId        String        @db.Uuid
+  uploadedByUserId String        @db.Uuid
+  // Server-owned attachment provenance; never inferred from timestamp ordering.
+  phase            String        @default("DISPUTE")
+  // Null for text-only and pre-registry legacy evidence; new images require a verified upload.
+  uploadedFileId   String?       @unique @db.Uuid
+  messageId        String?       @db.Uuid
+  imageUrl         String?
+  storageKey       String?
+  description      String?
+  createdAt        DateTime      @default(now()) @db.Timestamptz(3)
+  dispute          Dispute       @relation(fields: [disputeId], references: [id], onDelete: Restrict)
+  uploadedByUser   User          @relation("DisputeEvidenceUploader", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+  message          Message?      @relation("DisputeEvidenceMessage", fields: [messageId], references: [id], onDelete: Restrict)
+  uploadedFile     UploadedFile? @relation(fields: [uploadedFileId], references: [id], onDelete: Restrict)
+
+  @@index([disputeId, createdAt, id])
+  @@index([disputeId, phase, uploadedByUserId])
+  @@index([uploadedByUserId])
+  @@index([messageId])
+}
+
+model OrderStatusHistory {
+  id           String            @id @default(uuid()) @db.Uuid
+  storeOrderId String            @db.Uuid
+  fromStatus   StoreOrderStatus?
+  toStatus     StoreOrderStatus
+  actorType    OrderActorType
+  actorUserId  String?           @db.Uuid
+  reason       String?
+  metadata     Json              @default("{}") @db.JsonB
+  createdAt    DateTime          @default(now()) @db.Timestamptz(3)
+  storeOrder   StoreOrder        @relation(fields: [storeOrderId], references: [id], onDelete: Restrict)
+  actorUser    User?             @relation("OrderHistoryActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([storeOrderId, createdAt, id])
+  @@index([actorUserId])
+}
+
+model InventoryMovement {
+  id             String                  @id @default(uuid()) @db.Uuid
+  storeId        String                  @db.Uuid
+  // Exactly one target: simple Product OR ProductVariant (not its parent Product).
+  productId      String?                 @db.Uuid
+  variantId      String?                 @db.Uuid
+  orderItemId    String?                 @db.Uuid
+  reason         InventoryMovementReason
+  quantityBefore Int
+  quantityDelta  Int
+  quantityAfter  Int
+  // One business effect per target, e.g. payment:<paymentId>:<orderItemId>.
+  operationKey   String                  @unique @db.VarChar(200)
+  actorUserId    String?                 @db.Uuid
+  metadata       Json                    @default("{}") @db.JsonB
+  createdAt      DateTime                @default(now()) @db.Timestamptz(3)
+  store          Store                   @relation("StoreInventoryMovements", fields: [storeId], references: [id], onDelete: Restrict)
+  product        Product?                @relation("InventoryMovementProduct", fields: [productId, storeId], references: [id, storeId], onDelete: Restrict)
+  variant        ProductVariant?         @relation("InventoryMovementVariant", fields: [variantId, storeId], references: [id, storeId], onDelete: Restrict)
+  orderItem      OrderItem?              @relation(fields: [orderItemId], references: [id], onDelete: Restrict)
+  actorUser      User?                   @relation("InventoryMovementActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([storeId, createdAt, id])
+  @@index([productId, storeId, createdAt])
+  @@index([variantId, storeId, createdAt])
+  @@index([orderItemId])
+  @@index([actorUserId])
+}
+
+model IdempotencyRecord {
+  id                  String            @id @default(uuid()) @db.Uuid
+  actorUserId         String            @db.Uuid
+  scope               String            @db.VarChar(100)
+  key                 String            @db.VarChar(128)
+  // Lowercase SHA-256 of canonical operation payload, including target identifiers.
+  requestHash         String            @db.Char(64)
+  status              IdempotencyStatus @default(PROCESSING)
+  processingToken     String            @default(uuid()) @db.Uuid
+  processingStartedAt DateTime          @default(now()) @db.Timestamptz(3)
+  lockedUntil         DateTime          @db.Timestamptz(3)
+  responseStatus      Int?
+  responseBody        Json?             @db.JsonB
+  errorCode           String?           @db.VarChar(100)
+  completedAt         DateTime?         @db.Timestamptz(3)
+  expiresAt           DateTime          @db.Timestamptz(3)
+  createdAt           DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime          @updatedAt @db.Timestamptz(3)
+  actorUser           User              @relation("IdempotencyActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@unique([actorUserId, scope, key])
+  @@index([status, lockedUntil])
+  @@index([expiresAt])
+}
