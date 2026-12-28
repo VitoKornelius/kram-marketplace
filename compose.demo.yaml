@@ -52,7 +52,7 @@ services:
     volumes:
       - demo-uploads:/app/data/uploads
       - demo-state:/app/data/demo-state
-    command: ["npx", "tsx", "scripts/demo/index.ts", "seed"]
+    command: ["npx", "tsx", "scripts/public-catalog.mjs", "seed"]
     depends_on:
       migrate:
         condition: service_completed_successfully

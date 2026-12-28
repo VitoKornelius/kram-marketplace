@@ -127,7 +127,7 @@ def main() -> None:
     elif args.action == "status":
         compose(["ps", "-a"], env)
     elif args.action == "verify":
-        compose(["run", "--no-deps", "--rm", "seed", "npx", "tsx", "scripts/demo/index.ts", "verify"], env)
+        compose(["run", "--no-deps", "--rm", "seed", "npx", "tsx", "scripts/public-catalog.mjs", "verify"], env)
     else:
         if not args.skip_build:
             compose(["build", "migrate", "web"], env)

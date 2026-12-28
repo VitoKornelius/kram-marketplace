@@ -1,4 +1,4 @@
-name: marketplace-v1
+name: kram-catalog
 services:
   db:
     image: postgres:17-alpine
@@ -29,6 +29,7 @@ services:
         condition: service_healthy
     restart: "no"
   api:
+    command: ['sh', '-c', 'node scripts/public-catalog.mjs seed && exec node dist/server.js']
     build:
       context: .
       dockerfile: docker/api.Dockerfile
