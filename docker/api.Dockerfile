@@ -8,8 +8,8 @@ COPY packages/shared/package.json packages/shared/package.json
 RUN npm ci
 COPY packages/shared packages/shared
 COPY apps/api apps/api
-RUN npm run db:generate -w @marketplace/api && npm run build -w @marketplace/shared && npm run build -w @marketplace/api && npm run demo:typecheck -w @marketplace/api
-RUN mkdir -p /app/data/uploads /app/data/demo-state && chown node:node /app/data/uploads /app/data/demo-state
+RUN npm run db:generate -w @marketplace/api && npm run build -w @marketplace/shared && npm run build -w @marketplace/api
+RUN mkdir -p /app/data/uploads && chown node:node /app/data/uploads
 USER node
 WORKDIR /app/apps/api
 EXPOSE 4000

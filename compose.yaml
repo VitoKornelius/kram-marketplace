@@ -1,4 +1,4 @@
-name: marketplace-v1
+name: kram-clean
 services:
   db:
     image: postgres:17-alpine
@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/start.ps1}
       POSTGRES_DB: marketplace
     ports:
-      - "127.0.0.1:${DB_PORT:-5548}:5432"
+      - "127.0.0.1:${DB_PORT:-5549}:5432"
     volumes:
       - marketplace-db:/var/lib/postgresql/data
     healthcheck:
@@ -36,7 +36,7 @@ services:
       NODE_ENV: production
       PORT: "4000"
       DATABASE_URL: postgresql://marketplace_runtime:${APP_DATABASE_PASSWORD}@db:5432/marketplace
-      APP_ORIGIN: http://localhost:${WEB_PORT:-8088}
+      APP_ORIGIN: http://127.0.0.1:${WEB_PORT:-8089}
       JWT_SECRET: ${JWT_SECRET:?Run scripts/start.ps1 to generate JWT_SECRET}
       COOKIE_SECURE: "false"
       SMTP_HOST: mailpit
@@ -44,7 +44,7 @@ services:
       LOG_LEVEL: info
       UPLOAD_DIR: /app/data/uploads
     ports:
-      - "127.0.0.1:${API_PORT:-4008}:4000"
+      - "127.0.0.1:${API_PORT:-4009}:4000"
     volumes:
       - marketplace-uploads:/app/data/uploads
     depends_on:
@@ -53,7 +53,7 @@ services:
       mailpit:
         condition: service_started
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://localhost:4000/api/v1/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/v1/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -63,7 +63,7 @@ services:
       context: .
       dockerfile: docker/web.Dockerfile
     ports:
-      - "127.0.0.1:${WEB_PORT:-8088}:80"
+      - "127.0.0.1:${WEB_PORT:-8089}:80"
     depends_on:
       api:
         condition: service_healthy
@@ -76,7 +76,7 @@ services:
   mailpit:
     image: axllent/mailpit:v1.30.1
     ports:
-      - "127.0.0.1:${MAILPIT_PORT:-8028}:8025"
+      - "127.0.0.1:${MAILPIT_PORT:-8029}:8025"
     restart: unless-stopped
   verify:
     profiles: ["checks"]

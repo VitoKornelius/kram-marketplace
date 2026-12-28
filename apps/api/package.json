@@ -8,7 +8,6 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "demo:typecheck": "tsc -p tsconfig.demo.json",
     "test": "tsx --test test/*.test.ts",
     "db:format": "prisma format",
     "db:validate": "prisma validate",

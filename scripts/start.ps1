@@ -12,8 +12,8 @@ try {
         $databaseSecret = New-LocalSecret
         $envLines = @(
             "POSTGRES_PASSWORD=$databaseSecret",
-            'WEB_PORT=8088', 'API_PORT=4008', 'DB_PORT=5548',
-            "DATABASE_URL=postgresql://marketplace:${databaseSecret}@localhost:5548/marketplace"
+            'WEB_PORT=8089', 'API_PORT=4009', 'DB_PORT=5549',
+            "DATABASE_URL=postgresql://marketplace:${databaseSecret}@localhost:5549/marketplace"
         )
         [IO.File]::WriteAllLines((Join-Path $projectRoot '.env'), $envLines, [Text.UTF8Encoding]::new($false))
         Write-Host 'Local configuration created.'
@@ -33,7 +33,7 @@ try {
     }
     docker compose up -d --build --wait --wait-timeout 120
     if ($LASTEXITCODE -ne 0) { throw 'Docker startup failed. Check: docker compose logs --tail=100' }
-    Write-Host 'Marketplace: http://localhost:8088 (default WEB_PORT)'
+    Write-Host 'Marketplace: http://127.0.0.1:8089 (default WEB_PORT)'
 } finally {
     Pop-Location
 }
